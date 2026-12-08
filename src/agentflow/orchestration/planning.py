@@ -1,0 +1,157 @@
+"""프로젝트, 기준선, 작업 계획의 저장과 준비 상태 갱신 (AF-02, AF-03)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from agentflow.domain.plan import RequirementSpec, TaskSpec, validate_plan
+from agentflow.domain.states import TaskEvent, TaskStatus, transition
+from agentflow.persistence.schema import (
+    Baseline,
+    Event,
+    Project,
+    Requirement,
+    Task,
+    TaskDependency,
+    TaskRequirement,
+    utcnow,
+)
+
+
+class BaselineImmutableError(Exception):
+    """승인된 기준선을 바꾸려는 시도 (AC-02.2)."""
+
+
+def create_project(session: Session, name: str, repo_path: str) -> Project:
+    project = Project(name=name, repo_path=repo_path)
+    session.add(project)
+    session.flush()
+    return project
+
+
+def create_baseline(
+    session: Session, project_id: int, source_text: str, requirements: Sequence[RequirementSpec]
+) -> Baseline:
+    """새 draft 기준선을 만든다. 버전은 프로젝트 안에서 1씩 증가한다 (AC-02.3)."""
+    if not requirements:
+        raise ValueError("요구사항이 없는 기준선은 만들 수 없음")
+    last = session.scalars(
+        select(Baseline.version)
+        .where(Baseline.project_id == project_id)
+        .order_by(Baseline.version.desc())
+    ).first()
+    baseline = Baseline(
+        project_id=project_id,
+        version=(last or 0) + 1,
+        source_hash=hashlib.sha256(source_text.encode()).hexdigest(),
+        status="draft",
+    )
+    session.add(baseline)
+    session.flush()
+    for spec in requirements:
+        session.add(
+            Requirement(
+                baseline_id=baseline.id,
+                external_id=spec.external_id,
+                description=spec.description,
+                acceptance_criteria_json=json.dumps(spec.acceptance_criteria, ensure_ascii=False),
+                depends_on_json=json.dumps(spec.depends_on),
+                weight=spec.weight,
+            )
+        )
+    session.flush()
+    return baseline
+
+
+def approve_baseline(session: Session, baseline_id: int) -> Baseline:
+    """draft 기준선을 승인한다. 이전에 승인된 기준선은 superseded가 된다."""
+    baseline = session.get_one(Baseline, baseline_id)
+    if baseline.status != "draft":
+        raise BaselineImmutableError(f"기준선 {baseline_id}은(는) 이미 {baseline.status}")
+    for old in session.scalars(
+        select(Baseline).where(
+            Baseline.project_id == baseline.project_id, Baseline.status == "approved"
+        )
+    ):
+        old.status = "superseded"
+    session.flush()
+    baseline.status = "approved"
+    baseline.approved_at = utcnow()
+    session.flush()
+    session.add(Event(event_type="baseline_approved", payload_json=json.dumps({"id": baseline_id})))
+    return baseline
+
+
+def update_requirement_description(session: Session, requirement_id: int, text: str) -> None:
+    """서비스 계층 검사. DB 트리거는 이 검사를 우회하는 경로에 대한 두 번째 방어선이다."""
+    req = session.get_one(Requirement, requirement_id)
+    baseline = session.get_one(Baseline, req.baseline_id)
+    if baseline.status != "draft":
+        raise BaselineImmutableError(f"기준선 v{baseline.version}은(는) {baseline.status}")
+    req.description = text
+    session.flush()
+
+
+def create_tasks(session: Session, baseline_id: int, specs: Sequence[TaskSpec]) -> list[Task]:
+    """계획을 검증하고 저장한다. 승인된 기준선에만 작업을 만들 수 있다."""
+    baseline = session.get_one(Baseline, baseline_id)
+    if baseline.status != "approved":
+        raise ValueError("승인되지 않은 기준선에는 작업을 만들 수 없음")
+    reqs = {
+        r.external_id: r
+        for r in session.scalars(select(Requirement).where(Requirement.baseline_id == baseline_id))
+    }
+    validate_plan(specs, reqs.keys())
+    tasks: dict[str, Task] = {}
+    for spec in specs:
+        task = Task(
+            project_id=baseline.project_id, baseline_id=baseline_id, key=spec.key, title=spec.title
+        )
+        session.add(task)
+        tasks[spec.key] = task
+    session.flush()
+    for spec in specs:
+        for rid in spec.requirement_ids:
+            session.add(TaskRequirement(task_id=tasks[spec.key].id, requirement_id=reqs[rid].id))
+        for dep in spec.depends_on:
+            session.add(
+                TaskDependency(task_id=tasks[spec.key].id, depends_on_task_id=tasks[dep].id)
+            )
+    session.flush()
+    refresh_readiness(session, baseline.project_id)
+    return list(tasks.values())
+
+
+def refresh_readiness(session: Session, project_id: int) -> None:
+    """선행 작업이 모두 verified인 pending 작업은 ready로, 아닌 ready 작업은 pending으로.
+
+    AC-03.3, AC-03.4. 상태 변경은 반드시 transition()을 거친다.
+    """
+    tasks = list(session.scalars(select(Task).where(Task.project_id == project_id)))
+    status_by_id = {t.id: TaskStatus(t.status) for t in tasks}
+    deps: dict[int, list[int]] = {t.id: [] for t in tasks}
+    for d in session.scalars(select(TaskDependency).where(TaskDependency.task_id.in_(list(deps)))):
+        deps[d.task_id].append(d.depends_on_task_id)
+    for t in tasks:
+        all_verified = all(status_by_id[d] is TaskStatus.VERIFIED for d in deps[t.id])
+        current = TaskStatus(t.status)
+        event: TaskEvent | None = None
+        if current is TaskStatus.PENDING and all_verified:
+            event = TaskEvent.DEPENDENCIES_VERIFIED
+        elif current is TaskStatus.READY and not all_verified:
+            event = TaskEvent.DEPENDENCY_INVALIDATED
+        if event is not None:
+            t.status = transition(current, event).value
+            session.add(
+                Event(
+                    task_id=t.id,
+                    event_type=f"task_{event.value}",
+                    payload_json=json.dumps({"from": current.value, "to": t.status}),
+                )
+            )
+    session.flush()

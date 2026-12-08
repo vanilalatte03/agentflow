@@ -1,0 +1,272 @@
+"""SQLite 스키마 (PRD §8).
+
+중요한 불변 조건은 애플리케이션 코드뿐 아니라 DB 제약으로도 강제한다.
+코드에 버그가 있어도 DB가 마지막 방어선이 되게 하기 위함이다 (ADR-0007).
+
+- 승인된 기준선의 요구사항 내용은 수정·삭제·추가 불가 (트리거, AC-02.2)
+- 프로젝트당 승인된 기준선은 하나 (부분 고유 인덱스, AC-02.4)
+- 같은 작업, 같은 역할의 활성 attempt는 하나 (부분 고유 인덱스, AC-10.3)
+- 같은 작업, 같은 SHA의 통합은 한 번 (고유 제약, AC-10.4)
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    event,
+    text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from agentflow.domain.states import TaskStatus
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def _in(column: str, values: list[str]) -> str:
+    quoted = ", ".join(f"'{v}'" for v in values)
+    return f"{column} IN ({quoted})"
+
+
+BASELINE_STATUSES = ["draft", "approved", "superseded"]
+REQUIREMENT_STATUSES = ["pending", "in_progress", "verified", "failed", "blocked"]
+RUN_STATUSES = [
+    "created",
+    "running",
+    "pausing",
+    "paused",
+    "stopping",
+    "stopped",
+    "completed",
+    "blocked",
+    "failed",
+]
+ATTEMPT_STATUSES = ["intent", "running", "succeeded", "failed"]
+ACTIVE_ATTEMPT_STATUSES = ["intent", "running"]
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    repo_path: Mapped[str] = mapped_column(Text, unique=True)
+    integration_branch: Mapped[str] = mapped_column(String(200), default="agentflow/integration")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Baseline(Base):
+    __tablename__ = "baselines"
+    __table_args__ = (
+        UniqueConstraint("project_id", "version"),
+        CheckConstraint(_in("status", BASELINE_STATUSES), name="ck_baseline_status"),
+        CheckConstraint("version >= 1", name="ck_baseline_version"),
+        Index(
+            "ux_one_approved_baseline_per_project",
+            "project_id",
+            unique=True,
+            sqlite_where=text("status = 'approved'"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    version: Mapped[int]
+    source_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="draft")
+    approved_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class Requirement(Base):
+    __tablename__ = "requirements"
+    __table_args__ = (
+        UniqueConstraint("baseline_id", "external_id"),
+        CheckConstraint("weight > 0", name="ck_requirement_weight"),
+        CheckConstraint(_in("status", REQUIREMENT_STATUSES), name="ck_requirement_status"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    baseline_id: Mapped[int] = mapped_column(ForeignKey("baselines.id"))
+    external_id: Mapped[str] = mapped_column(String(50))
+    description: Mapped[str] = mapped_column(Text)
+    acceptance_criteria_json: Mapped[str] = mapped_column(Text, default="[]")
+    depends_on_json: Mapped[str] = mapped_column(Text, default="[]")
+    weight: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    __table_args__ = (
+        UniqueConstraint("project_id", "key"),
+        CheckConstraint(_in("status", [s.value for s in TaskStatus]), name="ck_task_status"),
+        CheckConstraint("retry_count >= 0", name="ck_task_retry"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    baseline_id: Mapped[int] = mapped_column(ForeignKey("baselines.id"))
+    key: Mapped[str] = mapped_column(String(50))
+    title: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default=TaskStatus.PENDING.value)
+    retry_count: Mapped[int] = mapped_column(default=0)
+    branch: Mapped[str | None] = mapped_column(default=None)
+    worktree_path: Mapped[str | None] = mapped_column(default=None)
+    snapshot_sha: Mapped[str | None] = mapped_column(default=None)
+    """현재 리뷰·검증 대상 스냅샷. 재시도마다 바뀐다."""
+    verified_sha: Mapped[str | None] = mapped_column(default=None)
+    blocked_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class TaskRequirement(Base):
+    __tablename__ = "task_requirements"
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirements.id"), primary_key=True)
+
+
+class TaskDependency(Base):
+    __tablename__ = "task_dependencies"
+    __table_args__ = (
+        CheckConstraint("task_id != depends_on_task_id", name="ck_no_self_dependency"),
+    )
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
+    depends_on_task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    __table_args__ = (CheckConstraint(_in("status", RUN_STATUSES), name="ck_run_status"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"))
+    status: Mapped[str] = mapped_column(String(20), default="created")
+    started_at: Mapped[datetime] = mapped_column(default=utcnow)
+    stopped_at: Mapped[datetime | None] = mapped_column(default=None)
+    config_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class Attempt(Base):
+    __tablename__ = "attempts"
+    __table_args__ = (
+        CheckConstraint(_in("status", ATTEMPT_STATUSES), name="ck_attempt_status"),
+        Index(
+            "ux_one_active_attempt_per_task_role",
+            "task_id",
+            "role",
+            unique=True,
+            sqlite_where=text(_in("status", ACTIVE_ATTEMPT_STATUSES)),
+        ),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempt_key: Mapped[str] = mapped_column(String(64), unique=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"))
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    role: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default="intent")
+    adapter: Mapped[str | None] = mapped_column(default=None)
+    is_fake: Mapped[bool | None] = mapped_column(default=None)
+    lease_until: Mapped[datetime | None] = mapped_column(default=None)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(default=None)
+    started_at: Mapped[datetime] = mapped_column(default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(default=None)
+    exit_code: Mapped[int | None] = mapped_column(default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+
+
+class Review(Base):
+    __tablename__ = "reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    attempt_id: Mapped[int] = mapped_column(ForeignKey("attempts.id"), unique=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    role: Mapped[str] = mapped_column(String(20))
+    expected_sha: Mapped[str] = mapped_column(String(64))
+    commit_sha: Mapped[str | None] = mapped_column(String(64), default=None)
+    verdict: Mapped[str | None] = mapped_column(String(30), default=None)
+    findings_json: Mapped[str] = mapped_column(Text, default="[]")
+    valid: Mapped[bool]
+    invalid_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    is_fake: Mapped[bool]
+
+
+class Verification(Base):
+    __tablename__ = "verifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    requirement_id: Mapped[int | None] = mapped_column(ForeignKey("requirements.id"))
+    baseline_id: Mapped[int] = mapped_column(ForeignKey("baselines.id"))
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    check_type: Mapped[str] = mapped_column(String(50))
+    status: Mapped[str] = mapped_column(String(20))
+    exit_code: Mapped[int | None] = mapped_column(default=None)
+    evidence_path: Mapped[str | None] = mapped_column(Text, default=None)
+    is_fake: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Integration(Base):
+    """통합 마커. 재시작 후 같은 스냅샷을 다시 통합하지 않도록 한다 (AC-10.4)."""
+
+    __tablename__ = "integrations"
+    __table_args__ = (UniqueConstraint("task_id", "commit_sha"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
+    commit_sha: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class Event(Base):
+    """단조 증가 ID를 가진 이벤트 로그. SSE 재연결(Last-Event-ID)에 쓴다 (PRD §8)."""
+
+    __tablename__ = "events"
+    __table_args__ = ({"sqlite_autoincrement": True},)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id"), default=None)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id"), default=None)
+    event_type: Mapped[str] = mapped_column(String(50))
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+# 승인된 기준선의 요구사항 내용 불변 (AC-02.2). status 열은 검증 결과에 따라 바뀌므로 제외한다.
+_NOT_DRAFT = "(SELECT status FROM baselines WHERE id = {ref}.baseline_id) != 'draft'"
+_TRIGGERS = [
+    f"""
+    CREATE TRIGGER trg_requirements_immutable_update
+    BEFORE UPDATE OF baseline_id, external_id, description, acceptance_criteria_json,
+                     depends_on_json, weight ON requirements
+    WHEN {_NOT_DRAFT.format(ref="OLD")}
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+    f"""
+    CREATE TRIGGER trg_requirements_immutable_delete
+    BEFORE DELETE ON requirements
+    WHEN {_NOT_DRAFT.format(ref="OLD")}
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+    f"""
+    CREATE TRIGGER trg_requirements_immutable_insert
+    BEFORE INSERT ON requirements
+    WHEN {_NOT_DRAFT.format(ref="NEW")}
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+    """
+    CREATE TRIGGER trg_baseline_content_immutable
+    BEFORE UPDATE OF project_id, version, source_hash ON baselines
+    WHEN OLD.status != 'draft'
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+]
+
+for _ddl in _TRIGGERS:
+    event.listen(Requirement.__table__, "after_create", DDL(_ddl))

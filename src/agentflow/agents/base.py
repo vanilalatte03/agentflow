@@ -1,0 +1,45 @@
+"""AgentAdapter 공통 계약 (PRD §3.3, AF-05).
+
+어댑터는 CLI를 실행해 원문을 돌려줄 뿐이고, 그 원문이 올바른지는 validate_output()이
+판단한다. 이렇게 나누면 어떤 어댑터든 같은 검증 경로를 지나게 되어
+"이 어댑터만 파싱이 느슨하다"는 일이 생기지 않는다.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Protocol
+
+from pydantic import BaseModel, ValidationError
+
+from agentflow.domain.models import AgentRequest, AgentResult, AgentResultStatus
+
+
+class AgentAdapter(Protocol):
+    name: str
+
+    async def run(self, request: AgentRequest) -> AgentResult: ...
+
+
+class OutputValidationError(Exception):
+    """에이전트 출력이 계약과 맞지 않음. 성공이 아니라 실행 오류로 다룬다 (AC-05.2)."""
+
+
+def validate_output[M: BaseModel](result: AgentResult, model: type[M]) -> M:
+    """AgentResult 원문을 JSON으로 파싱하고 model 스키마로 검증한다.
+
+    실행 자체가 정상 종료가 아니거나, 원문이 없거나, JSON이 아니거나,
+    스키마와 다르면 전부 OutputValidationError다.
+    """
+    if result.status is not AgentResultStatus.COMPLETED:
+        raise OutputValidationError(f"실행이 정상 종료되지 않음: {result.status.value}")
+    if result.raw_output is None or not result.raw_output.strip():
+        raise OutputValidationError("출력이 비어 있음")
+    try:
+        data: object = json.loads(result.raw_output)
+    except json.JSONDecodeError as exc:
+        raise OutputValidationError(f"JSON 파싱 실패: {exc.msg}") from exc
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise OutputValidationError(f"스키마 불일치: {exc.error_count()}개 오류") from exc

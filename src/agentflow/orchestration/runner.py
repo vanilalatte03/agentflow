@@ -1,0 +1,579 @@
+"""단일 작업 실행 루프 (M1 수직 슬라이스).
+
+흐름: READY → 구현 → 리뷰 A/B(병렬, 서로 독립) → 자동 검증 → 통합 → VERIFIED.
+결함이 있으면 RETRY_WAIT를 거쳐 재시도하고, 한도를 넘으면 BLOCKED.
+
+설계 원칙:
+- 상태 변경은 transition()만 거친다. 전이마다 즉시 커밋하고 Event를 남긴다.
+- 외부 호출(에이전트) 전에 attempt 의도를 먼저 커밋하고,
+  결과는 별도 트랜잭션으로 기록한다 (AC-10.1).
+- 성공 판정은 오케스트레이터의 규칙(gate.py)이 한다. 에이전트의 자기 평가는 쓰지 않는다.
+
+M1 한계 (M2 이후 해결): Git worktree 없음, 통합은 마커만 기록, 동시성 1, lease 만료 처리 없음.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Any, Protocol
+
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from agentflow.agents.base import AgentAdapter, OutputValidationError, validate_output
+from agentflow.domain.gate import (
+    GateDecision,
+    InvalidReview,
+    check_review_identity,
+    evaluate_reviews,
+)
+from agentflow.domain.models import (
+    REVIEWER_ROLES,
+    AgentRequest,
+    AgentResult,
+    AgentResultStatus,
+    AgentRole,
+    Finding,
+    ImplementationOutput,
+    ReviewOutput,
+    Severity,
+)
+from agentflow.domain.states import TaskEvent, TaskStatus, transition
+from agentflow.orchestration.planning import refresh_readiness
+from agentflow.persistence.schema import (
+    Attempt,
+    Event,
+    Integration,
+    Requirement,
+    Review,
+    Run,
+    Task,
+    TaskRequirement,
+    Verification,
+    utcnow,
+)
+from agentflow.quality.checks import CheckSpec, run_checks
+
+
+class Integrator(Protocol):
+    async def integrate(self, task_key: str, commit_sha: str) -> bool: ...
+
+
+class MarkerOnlyIntegrator:
+    """M1용: 실제 Git 병합 없이 성공을 돌려준다. 통합 마커 기록은 runner가 한다."""
+
+    async def integrate(self, task_key: str, commit_sha: str) -> bool:
+        return True
+
+
+@dataclass
+class RunnerConfig:
+    checks: list[CheckSpec]
+    workdir: Path
+    evidence_dir: Path
+    max_fix_retries: int = 3
+    agent_timeout_sec: float = 1200.0
+    lease_sec: float = 1500.0
+    models: dict[AgentRole, str | None] = field(
+        default_factory=lambda: dict[AgentRole, str | None]()
+    )
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "checks": [{"name": c.name, "argv": c.argv} for c in self.checks],
+            "max_fix_retries": self.max_fix_retries,
+            "agent_timeout_sec": self.agent_timeout_sec,
+        }
+
+
+@dataclass(frozen=True)
+class _TaskContext:
+    task_id: int
+    key: str
+    title: str
+    requirements: list[dict[str, Any]]
+
+
+class TaskRunner:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        adapters: Mapping[AgentRole, AgentAdapter],
+        config: RunnerConfig,
+        integrator: Integrator | None = None,
+    ) -> None:
+        self._sf = session_factory
+        self._adapters = adapters
+        self._config = config
+        self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
+
+    # ------------------------------------------------------------------ run
+    def start_run(self, project_id: int) -> int:
+        with self._sf.begin() as s:
+            run = Run(
+                project_id=project_id,
+                status="running",
+                config_snapshot_json=json.dumps(self._config.snapshot()),
+            )
+            s.add(run)
+            s.flush()
+            s.add(Event(run_id=run.id, event_type="run_started"))
+            return run.id
+
+    async def run_project(self, project_id: int) -> int:
+        """ready 작업을 하나씩(동시성 1) 끝까지 실행한다. 더 이상 ready가 없으면 멈춘다."""
+        run_id = self.start_run(project_id)
+        while (task_id := self._next_ready(project_id)) is not None:
+            await self.run_task(run_id, task_id)
+        self._finish_run(run_id, project_id)
+        return run_id
+
+    def _next_ready(self, project_id: int) -> int | None:
+        with self._sf() as s:
+            return s.scalars(
+                select(Task.id)
+                .where(Task.project_id == project_id, Task.status == TaskStatus.READY.value)
+                .order_by(Task.id)
+            ).first()
+
+    def _finish_run(self, run_id: int, project_id: int) -> None:
+        with self._sf.begin() as s:
+            statuses = set(s.scalars(select(Task.status).where(Task.project_id == project_id)))
+            run = s.get_one(Run, run_id)
+            run.status = "completed" if statuses == {TaskStatus.VERIFIED.value} else "blocked"
+            run.stopped_at = utcnow()
+            s.add(
+                Event(
+                    run_id=run_id,
+                    event_type="run_finished",
+                    payload_json=json.dumps({"status": run.status}),
+                )
+            )
+
+    # ----------------------------------------------------------------- task
+    async def run_task(self, run_id: int, task_id: int) -> TaskStatus:
+        ctx = self._load_context(task_id)
+        feedback: list[Finding] = []
+        while True:
+            status = self._status(task_id)
+            if status is TaskStatus.RETRY_WAIT:
+                status = self._retry_or_block(run_id, task_id)
+            if status is not TaskStatus.READY:
+                return status
+
+            self._move(run_id, task_id, TaskEvent.START)
+            impl_result, _ = await self._call_agent(
+                run_id, ctx, AgentRole.IMPLEMENTER, self._implementer_prompt(ctx, feedback)
+            )
+            if impl_result.status is AgentResultStatus.BLOCKED:
+                self._block(run_id, task_id, f"구현 에이전트 차단: {impl_result.error}")
+                return TaskStatus.BLOCKED
+            impl = self._parse(impl_result, ImplementationOutput)
+            if isinstance(impl, str) or impl.task_id != ctx.key:
+                reason = impl if isinstance(impl, str) else f"작업 불일치: {impl.task_id}"
+                feedback = [
+                    Finding(severity=Severity.HIGH, description=f"구현 출력 오류: {reason}")
+                ]
+                self._move(run_id, task_id, TaskEvent.IMPLEMENTATION_FAILED, {"reason": reason})
+                continue
+            sha = impl.commit_sha
+            self._set_snapshot(task_id, sha)
+            self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
+
+            decision, env_error = await self._review(run_id, ctx, sha)
+            if env_error is not None:
+                self._block(run_id, task_id, env_error)
+                return TaskStatus.BLOCKED
+            if not decision.passed:
+                feedback = decision.feedback
+                self._move(
+                    run_id, task_id, TaskEvent.CHANGES_REQUESTED, {"reasons": decision.reasons}
+                )
+                continue
+            self._move(run_id, task_id, TaskEvent.REVIEWS_PASSED)
+
+            gate = await self._validate(run_id, ctx, sha, impl_result.is_fake)
+            if gate == "env_error":
+                self._block(run_id, task_id, "필수 검사 도구 없음")
+                return TaskStatus.BLOCKED
+            if isinstance(gate, list):
+                feedback = gate
+                self._move(
+                    run_id,
+                    task_id,
+                    TaskEvent.GATE_FAILED,
+                    {"failed": [f.description for f in gate]},
+                )
+                continue
+            self._move(run_id, task_id, TaskEvent.GATE_PASSED)
+
+            if not await self._integrate(run_id, ctx, sha):
+                feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
+                self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
+                continue
+            self._mark_verified(run_id, ctx, sha, impl_result.is_fake)
+            return TaskStatus.VERIFIED
+
+    # ------------------------------------------------------------- helpers
+    def _load_context(self, task_id: int) -> _TaskContext:
+        with self._sf() as s:
+            task = s.get_one(Task, task_id)
+            reqs = s.scalars(
+                select(Requirement)
+                .join(TaskRequirement, TaskRequirement.requirement_id == Requirement.id)
+                .where(TaskRequirement.task_id == task_id)
+                .order_by(Requirement.external_id)
+            )
+            return _TaskContext(
+                task_id=task_id,
+                key=task.key,
+                title=task.title,
+                requirements=[
+                    {
+                        "id": r.external_id,
+                        "description": r.description,
+                        "acceptance_criteria": json.loads(r.acceptance_criteria_json),
+                    }
+                    for r in reqs
+                ],
+            )
+
+    def _status(self, task_id: int) -> TaskStatus:
+        with self._sf() as s:
+            return TaskStatus(s.get_one(Task, task_id).status)
+
+    def _move(
+        self, run_id: int, task_id: int, event: TaskEvent, payload: dict[str, Any] | None = None
+    ) -> TaskStatus:
+        """상태 전이 1회 = 트랜잭션 1회. 표에 없는 전이면 예외로 아무것도 바뀌지 않는다."""
+        with self._sf.begin() as s:
+            task = s.get_one(Task, task_id)
+            old = TaskStatus(task.status)
+            new = transition(old, event)
+            task.status = new.value
+            body = {"from": old.value, "to": new.value, **(payload or {})}
+            s.add(
+                Event(
+                    run_id=run_id,
+                    task_id=task_id,
+                    event_type=f"task_{event.value}",
+                    payload_json=json.dumps(body, ensure_ascii=False),
+                )
+            )
+            return new
+
+    def _retry_or_block(self, run_id: int, task_id: int) -> TaskStatus:
+        with self._sf.begin() as s:
+            task = s.get_one(Task, task_id)
+            exhausted = task.retry_count >= self._config.max_fix_retries
+            if not exhausted:
+                task.retry_count += 1
+            else:
+                task.blocked_reason = f"수정 재시도 한도({self._config.max_fix_retries}회) 초과"
+        if exhausted:
+            new = self._move(run_id, task_id, TaskEvent.RETRY_EXHAUSTED)
+            self._sync_requirements(task_id)
+            return new
+        return self._move(run_id, task_id, TaskEvent.RETRY)
+
+    def _block(self, run_id: int, task_id: int, reason: str) -> None:
+        with self._sf.begin() as s:
+            s.get_one(Task, task_id).blocked_reason = reason
+        self._move(run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason})
+        self._sync_requirements(task_id)
+
+    def _set_snapshot(self, task_id: int, sha: str) -> None:
+        with self._sf.begin() as s:
+            s.get_one(Task, task_id).snapshot_sha = sha
+
+    @staticmethod
+    def _parse[M: BaseModel](result: AgentResult, model: type[M]) -> M | str:
+        try:
+            return validate_output(result, model)
+        except OutputValidationError as exc:
+            return str(exc)
+
+    async def _call_agent(
+        self, run_id: int, ctx: _TaskContext, role: AgentRole, prompt: str
+    ) -> tuple[AgentResult, int]:
+        """에이전트 1회 호출. (결과, attempt ID)를 돌려준다."""
+        adapter = self._adapters[role]
+        schema = ReviewOutput if role in REVIEWER_ROLES else ImplementationOutput
+        # 1) 의도 기록 후 커밋 (외부 호출 전)
+        with self._sf.begin() as s:
+            attempt = Attempt(
+                attempt_key=uuid.uuid4().hex,
+                run_id=run_id,
+                task_id=ctx.task_id,
+                role=role.value,
+                status="intent",
+                adapter=adapter.name,
+            )
+            s.add(attempt)
+            s.flush()
+            attempt_id = attempt.id
+        # 2) 실행 시작 기록
+        with self._sf.begin() as s:
+            a = s.get_one(Attempt, attempt_id)
+            now = utcnow()
+            a.status = "running"
+            a.heartbeat_at = now
+            a.lease_until = now + timedelta(seconds=self._config.lease_sec)
+        request = AgentRequest(
+            run_id=run_id,
+            task_id=ctx.key,
+            role=role,
+            prompt=prompt,
+            output_schema=schema.model_json_schema(),
+            timeout_sec=self._config.agent_timeout_sec,
+            model=self._config.models.get(role),
+        )
+        try:
+            result = await asyncio.wait_for(
+                adapter.run(request), timeout=self._config.agent_timeout_sec
+            )
+        except TimeoutError:
+            result = AgentResult(
+                status=AgentResultStatus.ERROR,
+                raw_output=None,
+                error="에이전트 호출 타임아웃",
+                adapter=adapter.name,
+                is_fake=False,
+            )
+        # 3) 결과 기록 (별도 트랜잭션)
+        with self._sf.begin() as s:
+            a = s.get_one(Attempt, attempt_id)
+            a.status = "succeeded" if result.status is AgentResultStatus.COMPLETED else "failed"
+            a.ended_at = utcnow()
+            a.exit_code = result.exit_code
+            a.error = result.error
+            a.is_fake = result.is_fake
+            s.add(
+                Event(
+                    run_id=run_id,
+                    task_id=ctx.task_id,
+                    event_type="agent_call_finished",
+                    payload_json=json.dumps(
+                        {
+                            "role": role.value,
+                            "attempt_id": attempt_id,
+                            "status": result.status.value,
+                            "is_fake": result.is_fake,
+                        }
+                    ),
+                )
+            )
+        return result, attempt_id
+
+    async def _review(
+        self, run_id: int, ctx: _TaskContext, sha: str
+    ) -> tuple[GateDecision, str | None]:
+        """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2)."""
+        prompt = self._reviewer_prompt(ctx, sha)
+
+        async def one(role: AgentRole) -> tuple[AgentRole, AgentResult, int]:
+            result, attempt_id = await self._call_agent(run_id, ctx, role, prompt)
+            return role, result, attempt_id
+
+        outcomes = await asyncio.gather(*(one(r) for r in REVIEWER_ROLES))
+        parsed: dict[AgentRole, ReviewOutput | InvalidReview] = {}
+        env_error: str | None = None
+        with self._sf.begin() as s:
+            for role, result, attempt_id in outcomes:
+                if result.status is AgentResultStatus.BLOCKED:
+                    env_error = f"{role.value} 차단: {result.error}"
+                review = self._parse(result, ReviewOutput)
+                item: ReviewOutput | InvalidReview
+                if isinstance(review, str):
+                    item = InvalidReview(review)
+                else:
+                    item = check_review_identity(review, role, ctx.key, sha) or review
+                parsed[role] = item
+                valid = isinstance(item, ReviewOutput)
+                s.add(
+                    Review(
+                        attempt_id=attempt_id,
+                        task_id=ctx.task_id,
+                        role=role.value,
+                        expected_sha=sha,
+                        commit_sha=None if isinstance(review, str) else review.commit_sha,
+                        verdict=None if isinstance(review, str) else review.verdict.value,
+                        findings_json="[]"
+                        if isinstance(review, str)
+                        else json.dumps(
+                            [f.model_dump(mode="json") for f in review.findings], ensure_ascii=False
+                        ),
+                        valid=valid,
+                        invalid_reason=None if isinstance(item, ReviewOutput) else item.reason,
+                        is_fake=result.is_fake,
+                    )
+                )
+        return evaluate_reviews(parsed), env_error
+
+    async def _validate(
+        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool
+    ) -> list[Finding] | str | None:
+        """None = 통과, list = 실패 결함, 'env_error' = 도구 없음."""
+        log_dir = self._config.evidence_dir / ctx.key / f"{run_id}-{sha[:12]}"
+        results = await run_checks(self._config.checks, self._config.workdir, log_dir)
+        with self._sf.begin() as s:
+            baseline_id = s.get_one(Task, ctx.task_id).baseline_id
+            for r in results:
+                s.add(
+                    Verification(
+                        task_id=ctx.task_id,
+                        requirement_id=None,
+                        baseline_id=baseline_id,
+                        commit_sha=sha,
+                        check_type=f"check:{r.name}",
+                        status="passed" if r.passed else "failed",
+                        exit_code=r.exit_code,
+                        evidence_path=r.log_path,
+                        is_fake=is_fake,
+                    )
+                )
+        if any(r.tool_missing for r in results):
+            return "env_error"
+        failed = [r for r in results if not r.passed]
+        if not failed:
+            return None
+        return [
+            Finding(
+                severity=Severity.HIGH,
+                description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
+                evidence=r.output_tail[-2000:],
+            )
+            for r in failed
+        ]
+
+    async def _integrate(self, run_id: int, ctx: _TaskContext, sha: str) -> bool:
+        """같은 (작업, SHA)가 이미 통합되었으면 다시 통합하지 않는다 (AC-10.4)."""
+        with self._sf() as s:
+            done = s.scalars(
+                select(Integration).where(
+                    Integration.task_id == ctx.task_id, Integration.commit_sha == sha
+                )
+            ).first()
+        if done is None:
+            if not await self._integrator.integrate(ctx.key, sha):
+                return False
+            with self._sf.begin() as s:
+                s.add(Integration(task_id=ctx.task_id, commit_sha=sha))
+                s.add(
+                    Event(
+                        run_id=run_id,
+                        task_id=ctx.task_id,
+                        event_type="integrated",
+                        payload_json=json.dumps({"sha": sha}),
+                    )
+                )
+        return True
+
+    def _mark_verified(self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool) -> None:
+        self._move(run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
+        with self._sf.begin() as s:
+            task = s.get_one(Task, ctx.task_id)
+            task.verified_sha = sha
+            for req_id in s.scalars(
+                select(TaskRequirement.requirement_id).where(TaskRequirement.task_id == ctx.task_id)
+            ):
+                s.add(
+                    Verification(
+                        task_id=ctx.task_id,
+                        requirement_id=req_id,
+                        baseline_id=task.baseline_id,
+                        commit_sha=sha,
+                        check_type="task_verified",
+                        status="passed",
+                        is_fake=is_fake,
+                    )
+                )
+        self._sync_requirements(ctx.task_id)
+        with self._sf.begin() as s:
+            refresh_readiness(s, s.get_one(Task, ctx.task_id).project_id)
+
+    def _sync_requirements(self, task_id: int) -> None:
+        with self._sf.begin() as s:
+            sync_requirement_statuses(s, task_id)
+
+    # -------------------------------------------------------------- prompts
+    @staticmethod
+    def _implementer_prompt(ctx: _TaskContext, feedback: Sequence[Finding]) -> str:
+        body: dict[str, Any] = {
+            "instruction": "아래 작업을 구현하고 단위 테스트를 추가하라. "
+            "결과는 출력 스키마를 따르라.",
+            "task": {"id": ctx.key, "title": ctx.title},
+            "requirements": ctx.requirements,
+            "review_feedback": [f.model_dump(mode="json") for f in feedback],
+        }
+        return json.dumps(body, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _reviewer_prompt(ctx: _TaskContext, sha: str) -> str:
+        body: dict[str, Any] = {
+            "instruction": "아래 스냅샷을 독립적으로 리뷰하라. 코드를 수정하지 말라. "
+            "결과는 출력 스키마를 따르고 commit_sha에 검토한 SHA를 그대로 적어라.",
+            "task": {"id": ctx.key, "title": ctx.title},
+            "requirements": ctx.requirements,
+            "commit_sha": sha,
+        }
+        return json.dumps(body, ensure_ascii=False, indent=2)
+
+
+def sync_requirement_statuses(session: Session, task_id: int) -> None:
+    """작업에 매핑된 요구사항의 상태를, 그 요구사항에 매핑된 모든 작업 상태로부터 다시 계산한다.
+
+    모든 작업이 verified → verified, 하나라도 blocked → blocked, 그 외 → pending/in_progress.
+    """
+    req_ids = list(
+        session.scalars(
+            select(TaskRequirement.requirement_id).where(TaskRequirement.task_id == task_id)
+        )
+    )
+    for req_id in req_ids:
+        statuses = [
+            TaskStatus(st)
+            for st in session.scalars(
+                select(Task.status)
+                .join(TaskRequirement, TaskRequirement.task_id == Task.id)
+                .where(TaskRequirement.requirement_id == req_id)
+            )
+        ]
+        if all(st is TaskStatus.VERIFIED for st in statuses):
+            new = "verified"
+        elif any(st is TaskStatus.BLOCKED for st in statuses):
+            new = "blocked"
+        elif all(st in (TaskStatus.PENDING, TaskStatus.READY) for st in statuses):
+            new = "pending"
+        else:
+            new = "in_progress"
+        session.get_one(Requirement, req_id).status = new
+    session.flush()
+
+
+def invalidate_task(session: Session, task_id: int, reason: str) -> None:
+    """검증 증거가 무효가 되면 VERIFIED에서 PENDING으로 되돌린다.
+
+    요구사항 상태와 후속 작업의 준비 상태도 다시 계산한다 (AC-13.4, AC-03.4).
+    """
+    task = session.get_one(Task, task_id)
+    old = TaskStatus(task.status)
+    task.status = transition(old, TaskEvent.INVALIDATE).value
+    task.verified_sha = None
+    session.add(
+        Event(
+            task_id=task_id,
+            event_type="task_invalidate",
+            payload_json=json.dumps({"reason": reason}, ensure_ascii=False),
+        )
+    )
+    session.flush()
+    sync_requirement_statuses(session, task_id)
+    refresh_readiness(session, task.project_id)
