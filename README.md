@@ -8,10 +8,10 @@
 
 | 항목 | 상태 |
 |---|---|
-| 단계 | M0 완료, M1 (수직 슬라이스) 진행 중 |
+| 단계 | M1 (수직 슬라이스) 완료, M2 착수 전 |
 | 기준선 | v1 approved (2026-12-08) |
-| 검증 진행률 | 0% (0/15) |
-| 실행 가능한 기능 | 아직 없음. 품질 게이트 스크립트만 동작 |
+| 검증 진행률 | 20.0% (3/15): AF-03, AF-04, AF-13 |
+| 실행 가능한 기능 | FakeAdapter 기반 단일 작업 실행 루프 (구현, 리뷰 A/B, 검사, 통합 마커, 진행률). 실제 CLI 어댑터와 API, 대시보드는 아직 없음 |
 
 자세한 내용은 [`docs/traceability.md`](docs/traceability.md).
 
@@ -32,7 +32,8 @@
 
 ```bash
 uv sync --python 3.12
-./scripts/quality_gate.sh
+./scripts/quality_gate.sh              # pytest, Ruff, Pyright strict, Bandit
+uv run python scripts/mutation_check.py  # 심은 결함을 테스트가 잡는지 확인
 ```
 
 ## 제한 사항 (MVP)

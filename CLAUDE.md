@@ -29,10 +29,12 @@
 1. 작업할 요구사항과 AC를 `docs/requirements.md`에서 확인한다.
 2. 테스트를 먼저 또는 함께 작성한다. 각 테스트 docstring에 대응 AC를 적는다.
 3. 구현한다.
-4. `./scripts/quality_gate.sh docs/evidence/<단계>/<이름>`으로 전체 게이트를 실행한다.
-5. 주요 설계 선택이 있으면 `docs/adr/`에 ADR을 추가한다.
-6. `docs/traceability.md`와 `docs/learning-log.md`를 갱신한다.
-7. 커밋한다. 커밋 메시지에 관련 요구사항 ID를 넣는다.
+4. `./scripts/quality_gate.sh runtime/evidence/<이름>`으로 전체 게이트를 실행한다. 게이트와 커밋은 반드시 `&&`로 연결하고, 게이트 판정을 파이프(`| tail` 등) 뒤에서 읽지 않는다 (M1 사고 기록).
+5. 요구사항을 verified로 올리려면 깨끗한 커밋에서 `uv run python scripts/bootstrap_review.py <label> <round> <AF-ID...>`로 독립 리뷰 2개를 받는다 (ADR-0004). 리뷰 지적은 근거를 확인한 뒤 반영한다.
+6. 핵심 규칙을 바꾸면 `scripts/mutation_check.py`에 변형을 추가하고 실행한다.
+7. 주요 설계 선택이 있으면 `docs/adr/`에 ADR을 추가한다.
+8. `docs/traceability.md`와 `docs/learning-log.md`를 갱신한다.
+9. 커밋한다. 커밋 메시지에 관련 요구사항 ID를 넣는다.
 
 ## 명령
 

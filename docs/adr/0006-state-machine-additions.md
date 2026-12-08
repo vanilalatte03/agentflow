@@ -30,13 +30,15 @@ A는 의미를 왜곡한다.
 |---|---|
 | RUNNING --IMPLEMENTATION_FAILED--> RETRY_WAIT | 출력 오류는 재시도 대상 |
 | READY --DEPENDENCY_INVALIDATED--> PENDING | AC-03.4 |
-| REVIEWING --ENVIRONMENT_ERROR--> BLOCKED | 리뷰어 인증·한도 문제 |
+| REVIEWING --ENVIRONMENT_ERROR--> BLOCKED | 리뷰어 인증, 한도 문제 |
 | VALIDATING --ENVIRONMENT_ERROR--> BLOCKED | 검사 도구 미설치 |
 
 ## 반례 / 실패 가능성
 
 - 리뷰어 출력이 깨진 경우(인증 문제가 아니라 형식 문제)는 여전히 CHANGES_REQUESTED로 가서 구현 에이전트의 재시도 예산을 쓴다. 구현자 잘못이 아닌데 구현자가 다시 돈다. M3에서 "리뷰어만 다시 실행"하는 경로를 검토한다.
 - 무효화 후 선행 작업이 없는 작업은 곧바로 READY가 된다. 무효화 자체가 재실행 요청이 되는 셈이다. 사람이 원인을 보기 전에 자동 재실행되는 것이 맞는지는 M4에서 다시 본다.
+
+- (리뷰 1, 2회차 후 추가) 실행 도중 선행 작업이 무효화되면 후속 작업은 INTEGRATION_FAILED를 거쳐 재시도 경로로 간다. 이 과정에서 후속 작업 자체에 결함이 없는데도 재시도 예산을 쓴다 (추적표 K2). 무효화 전용 전이를 추가할지 M4에서 결정한다.
 
 ## 실제 검증 결과
 

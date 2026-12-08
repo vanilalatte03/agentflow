@@ -1,0 +1,11 @@
+{
+  "commit_sha": "40d6939cbb23307a05eaf24f79603e9a3a08c12f",
+  "requirements": [
+    "AF-03",
+    "AF-04",
+    "AF-13"
+  ],
+  "snapshot_unchanged": true,
+  "gate_passed": true,
+  "reasons": []
+}

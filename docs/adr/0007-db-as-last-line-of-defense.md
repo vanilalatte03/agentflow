@@ -22,6 +22,7 @@
 | 활성 attempt 1개 (AC-10.3) | 실행 루프가 순차 처리 | 부분 고유 인덱스 `(task_id, role) WHERE status IN ('intent','running')` |
 | 통합 1회 (AC-10.4) | 마커 조회 후 건너뜀 | `UNIQUE(task_id, commit_sha)` |
 | FK (AC-04.4) | - | 연결마다 `PRAGMA foreign_keys=ON` |
+| 상태 전이 (AC-04.3, 리뷰 1회차 high 반영) | `transition()` | 전이 표에서 (이전, 다음) 상태 쌍을 생성한 `BEFORE UPDATE OF status` 트리거, 초기 상태 `pending` 강제 트리거 |
 
 활성 attempt 제약을 `(task_id)`가 아니라 `(task_id, role)`로 둔 이유: 리뷰 A와 B는 같은 작업에 대해 동시에 실행되어야 한다. "작업 단위 실행권"은 M4에서 별도 lease로 다룬다.
 
@@ -37,6 +38,8 @@ WAL: 파일 DB에 `journal_mode=WAL`과 `busy_timeout=5000`을 켰다. 대시보
 - 서비스 계층을 우회한 raw SQL 6종(UPDATE 3종, DELETE, INSERT, 기준선 해시 변경)이 모두 `baseline_immutable`로 거절됨 (`test_db_trigger_blocks_raw_sql_change_after_approval`).
 - 승인 후에도 status 열 갱신은 허용됨 (`test_requirement_status_can_still_change_after_approval`).
 - 뮤테이션 점검에서 통합 중복 방지 코드를 지웠을 때, 애플리케이션 검사가 사라졌는데도 `UNIQUE` 제약이 `IntegrityError`로 중복 통합을 막았다. 두 겹 방어가 실제로 작동한 사례다.
+
+- (리뷰 1회차 후) 처음에는 상태 전이를 이 표에 넣지 않았다. 리뷰 B가 "ADR-0007은 DB가 마지막 방어선이라 하면서 상태 전이는 관례로만 지킨다"고 지적했고, 실제로 내 테스트 코드가 불법 전이를 직접 대입하고 있었다. 트리거를 넣자 그 테스트들이 곧바로 실패했다.
 
 ## 배운 점
 

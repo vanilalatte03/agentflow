@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "40d6939cbb23307a05eaf24f79603e9a3a08c12f",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 19,
+    "duration_ms": 81533,
+    "estimated_list_cost_usd": 0.666706,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M1-AF-03-04-13",
+    "commit_sha": "40d6939cbb23307a05eaf24f79603e9a3a08c12f",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 227,
+        "description": "If an upstream task is invalidated while a downstream task is RUNNING, REVIEWING or VALIDATING, the downstream task finishes all its agent calls and checks. Only after GATE_PASSED is it sent down the INTEGRATION_FAILED → RETRY_WAIT path. _retry_or_block then increments retry_count first. So the upstream invalidation uses up the downstream task's fix-retry budget. If retry_count is already at max_fix_retries, the task goes to BLOCKED with blocked_reason '수정 재시도 한도 초과' instead of returning to PENDING. That records the wrong reason and needs a person to step in. Agent calls (cost) also keep running in the meantime. This does not directly break AC-03.4, which only covers tasks that are already `ready`, but it handles the same invalidation inconsistently.",
+        "evidence": "runner.py:227-234: when dependencies are lost, the task moves via INTEGRATION_FAILED and `continue`s. runner.py:288-295: retry_count is compared and incremented before refresh_readiness runs. Dependencies are checked only once, after the gate, not before the agent calls.",
+        "suggested_test": "Leave the downstream task at retry_count = max_fix_retries and invalidate the upstream task during the gate. Check that the downstream task ends PENDING, not BLOCKED, and that retry_count is unchanged.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-13",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 599,
+        "description": "invalidate_task only puts the invalidated task back to PENDING. A downstream task that was already VERIFIED stays VERIFIED, even though its prerequisite's verification is gone. Its requirement still counts in the progress numerator. PRD §5.1 asks to 'lower progress when evidence becomes invalid', and AC-03.3 only allows ready when prerequisites are verified. Leaving results built on an invalidated prerequisite in the numerator can overstate progress. AC-13.4 itself (progress drops on invalidation) is met for the invalidated task's own requirement, so this is a design gap. An ADR decision is needed on whether invalidation should cascade.",
+        "evidence": "runner.py:599-609: only the target task gets INVALIDATE and sync_requirement_statuses. refresh_readiness (planning.py:187-194) only handles PENDING↔READY and ignores VERIFIED downstream tasks.",
+        "suggested_test": "Chain T-1 → T-2, verify both, then invalidate T-1. Check what state T-2 and R-02 should be in, and the progress number.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-04",
+        "file": "tests/integration/test_persistence.py",
+        "line": 163,
+        "description": "AC-04.2 says to 'start a new process and open the same DB', but the restart test disposes the engine and reopens it inside the same pytest process. It also only checks Task.status and Baseline.status after restart. It does not check that Run, Attempt and Event history (named in AC-04.1) is restored. SQLite file semantics make an actual failure unlikely, but the evidence does not match the wording of the AC.",
+        "evidence": "test_state_survives_restart: sf.kw['bind'].dispose() → make_engine(db_path) in the same process. There are no assertions on Run, Attempt or Event.",
+        "suggested_test": "Run one task with FakeAdapter, then read the DB with a separate `python -I -c` subprocess, and compare task status plus Run, Attempt and Event counts and their last values.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/persistence/db.py",
+        "line": 29,
+        "description": "Transaction isolation weakness (not certain): pysqlite's default (legacy isolation_level) only emits BEGIN right before DML. In sessions such as refresh_readiness, _retry_or_block and compute_progress, SELECTs that run before the first write are outside any transaction. If another process (web/CLI) writes to the DB at the same time, read-then-write decisions and the many separate queries in progress calculation can see different snapshots. At concurrency 1 in a single process this is not a problem. It becomes a risk once multiple processes are introduced in M4 and later.",
+        "evidence": "create_engine(f'sqlite:///{path}') has no isolation_level, autocommit, or begin event setting. planning.py:182-196 reads first, then updates.",
+        "suggested_test": "After a session's first SELECT, have a separate connection commit a status change. Confirm the remaining queries in the same session see a consistent snapshot, or switch to BEGIN IMMEDIATE.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-04",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 300,
+        "description": "The AC-04.3 DB triggers are attached only through after_create on table creation. init_db (create_all) does not touch existing tables, so a DB file created by an earlier schema never gets the status-transition trigger, and there is no schema version check or migration. In that case the storage-layer defense for AC-04.3 silently disappears and only the service-layer transition() check remains.",
+        "evidence": "event.listen(Task.__table__, 'after_create', DDL(...)). db.py:36-37 init_db only calls create_all.",
+        "suggested_test": "In init_db, check that trg_task_status_transition exists in sqlite_master, and raise an error if it is missing.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-13",
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 139,
+        "description": "The progress numerator excludes FakeAdapter evidence, but the task completion rate (tasks_verified) counts every VERIFIED task, including ones verified only with fake evidence. After a run that is entirely fake, the user can see task completion 100% next to progress 0%. This is not an AC-13.5 violation, but the ADR-0008 principle of separating fake results is applied to one number and not the other.",
+        "evidence": "tasks_verified=sum(1 for s in task_statuses if s == 'verified'), with no is_fake distinction",
+        "suggested_test": "After running with FakeAdapter only, check how task_display marks the fake results.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

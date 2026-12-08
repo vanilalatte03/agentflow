@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "40d6939cbb23307a05eaf24f79603e9a3a08c12f",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 22,
+    "duration_ms": 83046,
+    "estimated_list_cost_usd": 0.8549182,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M1-AF-03-04-13",
+    "commit_sha": "40d6939cbb23307a05eaf24f79603e9a3a08c12f",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 227,
+        "description": "선행 작업 확인(_dependencies_still_verified, 227행)과 VERIFIED 기록(_mark_verified, 239행/497행)이 서로 다른 트랜잭션에서 일어나고, 그 사이에 await self._integrate(...)가 있다. 그 사이 다른 세션에서 선행 작업이 무효화되면, 선행이 verified가 아닌 상태에서 후속 작업이 VERIFIED가 되고 요구사항 상태도 verified로 동기화된다. _mark_verified는 dependencies_verified를 다시 확인하지 않는다. 지금은 MarkerOnlyIntegrator가 바로 반환해서 이 틈이 좁지만, M2에서 실제 Git 병합이 들어오면 틈이 넓어진다. 문구상 AC-03.3/03.4는 'ready'만 다루므로 AC 위반으로 보지는 않는다. 다만 1회차 high 지적(실행 중 선행 무효화)에 대한 수정이 완전하지 않다.",
+        "evidence": "runner.py:227-239: 의존성 확인 → await _integrate → _mark_verified(별도 sf.begin()). _mark_verified(497-517)에 의존성 재확인이 없다. 기존 테스트 test_prerequisite_invalidated_during_run_blocks_successor_verification은 무효화를 구현자 호출 시점에만 주입하므로 이 틈을 검사하지 않는다.",
+        "suggested_test": "Integrator.integrate 안에서 다른 세션으로 invalidate_task(선행)를 실행하는 통합기를 주입한다. 후속 작업이 VERIFIED가 되지 않는지, task_verified 증거 행이 생기지 않는지 확인한다. 수정 방향은 _mark_verified 트랜잭션 안에서 dependencies_verified를 다시 확인하는 것이다(가능하면 BEGIN IMMEDIATE).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 288,
+        "description": "실행 중 선행 작업이 무효화되면 후속 작업은 INTEGRATION_FAILED로 RETRY_WAIT에 들어간다. 그 뒤 _retry_or_block이 retry_count를 올리거나, 한도에 닿아 있으면 RETRY_EXHAUSTED로 BLOCKED 처리한다. 결국 후속 작업 자체에 결함이 없는데도 수정 재시도 예산이 소모되고, max_fix_retries=0이거나 이미 한도에 닿은 경우에는 작업과 요구사항이 blocked가 된다(sync_requirement_statuses). AC-03.4의 취지(선행 무효화 → 후속은 pending)와 맞지 않는다. 이 경로는 'ready' 상태가 아니므로 문구상 AC 위반은 아니다.",
+        "evidence": "runner.py:231-234에서 INTEGRATION_FAILED로 이동한다. runner.py:288-291에서 retry_count >= max_fix_retries이면 RETRY_EXHAUSTED → BLOCKED가 된다. 회귀 테스트(test_review_round1_fixes.py:63)는 기본값 max_fix_retries=3일 때만 확인한다.",
+        "suggested_test": "max_fix_retries=0으로 같은 시나리오(후속 실행 중 선행 무효화)를 실행한다. 후속 작업이 BLOCKED가 아니라 PENDING으로 돌아가는지, retry_count가 늘지 않는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 599,
+        "description": "invalidate_task는 무효화된 작업 하나만 PENDING으로 돌린다. 체인 A→B→C에서 A, B가 verified이고 C가 ready일 때 A를 무효화하면, B는 VERIFIED로 남는다(그 요구사항도 verified로 진행률에 계속 포함된다). B가 verified이므로 C도 ready로 남아 실행될 수 있다. AC-03.3의 '선행'을 직접 의존으로 읽으면 위반이 아니지만, 전이적으로 읽으면 위반이다. 어느 해석인지 확신할 수 없다. PRD §5.1의 '검증 증거가 무효가 되면 진행률을 낮춘다'는 원칙상 하위 작업 검증을 어떻게 다룰지 ADR로 결정해 둘 필요가 있다.",
+        "evidence": "runner.py:599-609는 단일 작업에 INVALIDATE를 적용하고 refresh_readiness만 호출한다. refresh_readiness(planning.py:187-194)는 직접 선행만 보고, VERIFIED 상태인 후속 작업은 대상에 넣지 않는다. 3단 체인 테스트는 없다.",
+        "suggested_test": "A→B→C 체인에서 A, B를 verified로 만들고 C를 ready로 둔 뒤 A를 무효화한다. 그 후 B/C 상태와 진행률이 어떻게 되어야 하는지 명시적으로 단언한다(정책을 결정한 뒤).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-04",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 148,
+        "description": "AC-04.3의 저장 전 전이 강제는 Task에만 트리거로 구현되어 있다. Run.status와 Attempt.status는 CHECK로 값 집합만 제한하고, 전이 규칙은 강제하지 않는다. 예를 들어 attempts의 succeeded→intent, runs의 completed→running 같은 전이가 허용된다. PRD §6이 run 상태를 따로 정의하고 있으므로, 'AC-04.3은 작업 상태 머신에만 적용된다'는 범위를 문서에 명시하거나 run/attempt 전이도 제한하는 것이 좋다.",
+        "evidence": "schema.py:148-150(Run)과 159-170(Attempt)에는 CHECK 제약만 있다. 전이 트리거는 _TASK_TRIGGERS(285-298)에만 있다.",
+        "suggested_test": "raw SQL로 UPDATE attempts SET status='intent' WHERE status='succeeded'를 실행했을 때의 기대 동작을 정의하고 테스트한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "tests/unit/test_plan.py",
+        "line": 24,
+        "description": "AC-03.1(매핑 없는 작업 거절)은 순수 함수 validate_plan 단위 테스트로만 확인된다. create_tasks로 저장할 때 일부 작업만 매핑이 없으면 아무것도 저장되지 않는지(원자성)는 검사하지 않는다. 순환의 경우에는 같은 종류의 통합 테스트(test_planning.py:39)가 있다. 구현상 validate_plan이 add보다 먼저 호출되므로(planning.py:109) 현재는 안전하다.",
+        "evidence": "tests/integration/test_planning.py에는 순환 저장 거절 테스트만 있고, 매핑 누락 저장 거절 테스트는 없다.",
+        "suggested_test": "seed(sf, tasks=[TaskSpec('T-1','a',['R-01']), TaskSpec('T-2','b',[])])가 PlanValidationError를 내고 tasks 테이블이 비어 있는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 139,
+        "description": "DB에는 TaskDependency의 두 작업이 같은 baseline이라는 불변식과, Task.project_id와 Task.baseline_id가 가리키는 프로젝트가 같다는 불변식이 없다. 서비스 계층(create_tasks)만 보장한다. 이 프로젝트의 방침(ADR-0007, DB가 마지막 방어선)과 비교하면 빈틈이다.",
+        "evidence": "schema.py:139-145에는 자기 의존 CHECK만 있다. schema.py:117-119의 project_id와 baseline_id는 서로 독립된 FK다.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

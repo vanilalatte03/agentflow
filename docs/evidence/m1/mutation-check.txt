@@ -1,0 +1,15 @@
+high 결함 무시 | 잡힘 | tests/unit/test_gate.py:31: AssertionError
+무효 리뷰를 통과로 처리 | 잡힘 | E           AttributeError: 'InvalidReview' object has no attribute 'findings'
+스냅샷 SHA 검사 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+재시도 한도 1 초과 허용 | 잡힘 | tests/e2e/test_vertical_slice.py:201: AssertionError
+Fake 증거 포함 | 잡힘 | tests/e2e/test_vertical_slice.py:137: AssertionError
+내림 대신 반올림 | 잡힘 | E       AssertionError: assert '66.7% (2/3)' == '66.6% (2/3)'
+타임아웃을 통과로 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+FK 끄기 | 잡힘 | E           AssertionError: assert 0 == 1
+통합 중복 방지 제거 | 잡힘 | E       sqlite3.IntegrityError: UNIQUE constraint failed: integrations.task_id, integrations.commit_sha
+통합 직전 선행 작업 재확인 제거 | 잡힘 | E       AssertionError: assert ['T-1', 'T-2', 'T-1'] == ['T-1', 'T-2', 'T-1', 'T-2']
+재시도 시 준비 상태 재계산 제거 | 잡힘 | E       AssertionError: assert ['T-1', 'T-2'... 'T-2', 'T-1'] == ['T-1', 'T-2', 'T-1', 'T-2']
+전이 트리거 무력화 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="illegal_transition"):
+현재 SHA 증거 조건 제거 | 잡힘 | tests/integration/test_review_round1_fixes.py:245: AssertionError
+최신 증거만 | 잡힘 | tests/integration/test_review_round1_fixes.py:229: AssertionError
+killed 14 / 14
