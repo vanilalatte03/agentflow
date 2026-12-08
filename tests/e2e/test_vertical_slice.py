@@ -482,3 +482,23 @@ async def test_progress_counts_non_fake_and_drops_on_invalidation(
     with sf() as s:
         p = compute_progress(s, seeded.project_id)
     assert p.display == "33.3% (1/3)"
+
+
+async def test_cascade_invalidation_drops_progress(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-03.4 (v2) + AC-13.4: 루트 무효화 시 하위 요구사항까지 진행률에서 빠진다."""
+    tasks = [
+        TaskSpec("T-1", "a", ["R-01"]),
+        TaskSpec("T-2", "b", ["R-02"], depends_on=["T-1"]),
+        TaskSpec("T-3", "c", ["R-03"], depends_on=["T-2"]),
+    ]
+    seeded = seed(sf, tasks=tasks, reqs=requirement_specs(3))
+    await make_runner(sf, tmp_path, NonFakeStubAdapter()).run_project(seeded.project_id)
+    with sf() as s:
+        assert compute_progress(s, seeded.project_id).display == "100.0% (3/3)"
+    with sf.begin() as s:
+        invalidate_task(s, seeded.task_ids["T-1"], "루트 증거 무효")
+    with sf() as s:
+        p = compute_progress(s, seeded.project_id)
+    assert p.display == "0.0% (0/3)"

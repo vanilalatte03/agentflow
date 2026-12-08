@@ -86,6 +86,13 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        any_fake = rows[-1]",
         "최신 증거만",
     ),
+    # 기준선 v2 AC-03.4 (D7)
+    (
+        RUNNER,
+        "    for dep_id in downstream_task_ids(session, task_id):",
+        "    for dep_id in []:",
+        "연쇄 무효화 제거",
+    ),
 ]
 
 

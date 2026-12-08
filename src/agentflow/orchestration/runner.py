@@ -59,6 +59,7 @@ from agentflow.persistence.schema import (
     Review,
     Run,
     Task,
+    TaskDependency,
     TaskRequirement,
     Verification,
     utcnow,
@@ -596,14 +597,48 @@ def sync_requirement_statuses(session: Session, task_id: int) -> None:
     session.flush()
 
 
-def invalidate_task(session: Session, task_id: int, reason: str) -> None:
-    """검증 증거가 무효가 되면 VERIFIED에서 PENDING으로 되돌린다.
+def downstream_task_ids(session: Session, task_id: int) -> list[int]:
+    """task_id에 직접 또는 간접으로 의존하는 모든 작업 ID (BFS 순서, 자기 자신 제외)."""
+    edges: dict[int, list[int]] = {}
+    for dep in session.scalars(select(TaskDependency)):
+        edges.setdefault(dep.depends_on_task_id, []).append(dep.task_id)
+    seen: set[int] = {task_id}
+    order: list[int] = []
+    queue = [task_id]
+    while queue:
+        current = queue.pop(0)
+        for nxt in sorted(edges.get(current, [])):
+            if nxt not in seen:
+                seen.add(nxt)
+                order.append(nxt)
+                queue.append(nxt)
+    return order
 
-    요구사항 상태와 후속 작업의 준비 상태도 다시 계산한다 (AC-13.4, AC-03.4).
+
+def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
+    """검증 증거가 무효가 되면 VERIFIED에서 PENDING으로 되돌린다 (AC-13.4).
+
+    기준선 v2 AC-03.4 (사용자 결정 D7): 이 작업에 직접 또는 간접으로 의존하는 후속 작업 중
+    VERIFIED인 것도 모두 무효화한다. READY인 후속 작업은 refresh_readiness가 PENDING으로 돌리고,
+    실행 중인 후속 작업은 통합 직전 선행 재확인이 막는다.
+    무효화된 작업 ID 목록(자기 자신 포함)을 돌려준다.
     """
     task = session.get_one(Task, task_id)
-    apply_event(session, None, task_id, TaskEvent.INVALIDATE, {"reason": reason})
-    task.verified_sha = None
-    session.flush()
-    sync_requirement_statuses(session, task_id)
+    _invalidate_one(session, task_id, {"reason": reason})
+    invalidated = [task_id]
+    for dep_id in downstream_task_ids(session, task_id):
+        if session.get_one(Task, dep_id).status == TaskStatus.VERIFIED.value:
+            _invalidate_one(
+                session, dep_id, {"reason": f"선행 작업 무효화: {reason}", "cause_task_id": task_id}
+            )
+            invalidated.append(dep_id)
+    for tid in invalidated:
+        sync_requirement_statuses(session, tid)
     refresh_readiness(session, task.project_id)
+    return invalidated
+
+
+def _invalidate_one(session: Session, task_id: int, payload: dict[str, Any]) -> None:
+    apply_event(session, None, task_id, TaskEvent.INVALIDATE, payload)
+    session.get_one(Task, task_id).verified_sha = None
+    session.flush()
