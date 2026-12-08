@@ -80,6 +80,13 @@ def approve_baseline(session: Session, baseline_id: int) -> Baseline:
     baseline = session.get_one(Baseline, baseline_id)
     if baseline.status != "draft":
         raise BaselineImmutableError(f"기준선 {baseline_id}은(는) 이미 {baseline.status}")
+    if (
+        session.scalars(
+            select(Requirement.id).where(Requirement.baseline_id == baseline_id)
+        ).first()
+        is None
+    ):
+        raise BaselineImmutableError("요구사항이 없는 기준선은 승인할 수 없음")
     newest = session.scalars(
         select(Baseline.version)
         .where(Baseline.project_id == baseline.project_id, Baseline.status != "draft")
@@ -120,6 +127,14 @@ def delete_requirement(session: Session, requirement_id: int) -> None:
     baseline = session.get_one(Baseline, req.baseline_id)
     if baseline.status != "draft":
         raise BaselineImmutableError(f"기준선 v{baseline.version}은(는) {baseline.status}")
+    dependents = [
+        r.external_id
+        for r in session.scalars(select(Requirement).where(Requirement.baseline_id == baseline.id))
+        if req.external_id in json.loads(r.depends_on_json)
+    ]
+    if dependents:
+        # 의존이 끊긴 요구사항이 남지 않게 한다 (v2 리뷰 4회차)
+        raise ValueError(f"{req.external_id}에 의존하는 요구사항이 있음: {dependents}")
     session.delete(req)
     session.flush()
 

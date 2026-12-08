@@ -233,6 +233,8 @@ def create_app(sf: sessionmaker[Session]) -> FastAPI:
                 delete_requirement(s, requirement_id)
         except BaselineImmutableError as exc:
             raise _error(409, "baseline_immutable", str(exc)) from exc
+        except ValueError as exc:
+            raise _error(409, "has_dependents", str(exc)) from exc
 
     @app.get("/projects/{project_id}/progress")
     def get_progress(project_id: int) -> dict[str, Any]:

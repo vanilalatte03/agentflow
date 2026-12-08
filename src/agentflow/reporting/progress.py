@@ -49,7 +49,7 @@ class Progress:
 
     @property
     def is_complete(self) -> bool:
-        return self.verified_weight == self.total_weight
+        return self.total_weight > 0 and self.verified_weight == self.total_weight
 
 
 class NoApprovedBaselineError(Exception):
@@ -57,6 +57,8 @@ class NoApprovedBaselineError(Exception):
 
 
 def floor_percent_display(numerator: int, denominator: int) -> str:
+    if denominator <= 0:
+        return "0.0%"  # 요구사항이 없는 기준선은 진행률이 없다 (v2 리뷰 4회차)
     """0.1% 단위 내림 표시. 정수 연산만 써서 부동소수점 오차도 피한다."""
     tenths = (numerator * 1000) // denominator
     return f"{tenths // 10}.{tenths % 10}%"

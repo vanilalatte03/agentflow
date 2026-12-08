@@ -67,6 +67,7 @@ def make_runner(
         evidence_dir=tmp_path / "evidence",
         max_fix_retries=max_fix_retries,
         agent_timeout_sec=agent_timeout_sec,
+        allow_unisolated=True,  # 이 파일은 작업 공간 없이 계산 규칙을 시험하는 스텁만 쓴다
     )
     adapters: Mapping[AgentRole, AgentAdapter] = {IMPL: adapter, A: adapter, B: adapter}
     return TaskRunner(sf, adapters, config, integrator)
@@ -511,7 +512,9 @@ async def test_fake_reviews_make_evidence_fake_even_with_real_implementer(
     seeded = seed(sf)
     real_impl = NonFakeStubAdapter()
     fake_reviews = FakeAdapter({A: [review()], B: [review()]})
-    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    config = RunnerConfig(
+        checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e", allow_unisolated=True
+    )
     runner = TaskRunner(sf, {IMPL: real_impl, A: fake_reviews, B: fake_reviews}, config)
     await runner.run_project(seeded.project_id)
     with sf() as s:
@@ -519,3 +522,14 @@ async def test_fake_reviews_make_evidence_fake_even_with_real_implementer(
         rows = list(s.scalars(select(Verification).where(Verification.check_type != "x")))
     assert (p.verified_weight, p.fake_verified_weight) == (0, 1)
     assert all(r.is_fake for r in rows)
+
+
+def test_real_adapter_without_workspace_is_refused(
+    tmp_path: Path, sf: sessionmaker[Session]
+) -> None:
+    """fail-closed (v2 리뷰 4회차): 실제 어댑터를 작업 공간 없이 쓰면 실행 자체를 거부한다."""
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    assert config.allowed_paths == []  # 기본값은 아무 경로도 허용하지 않는다
+    stub = NonFakeStubAdapter()
+    with pytest.raises(ValueError, match="작업 공간"):
+        TaskRunner(sf, {IMPL: stub, A: stub, B: stub}, config)

@@ -207,6 +207,25 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            if False:\n",
         "작업 선점 재확인 제거",
     ),
+    # v2 리뷰 4회차 수정 사항
+    (
+        SCHEMA,
+        "unique=True,\n            sqlite_where=text(\"status = 'approved'\"),",
+        "unique=False,\n            sqlite_where=text(\"status = 'approved'\"),",
+        "승인 기준선 1개 인덱스 제거",
+    ),
+    (
+        "src/agentflow/orchestration/projects.py",
+        "    except (OSError, RuntimeError, ValueError) as exc:\n        # 없는 사용자의 홈",
+        "    except ZeroDivisionError as exc:\n        # 없는 사용자의 홈",
+        "경로 오류를 500으로",
+    ),
+    (
+        RUNNER,
+        "        if real and config.workspace is None and not config.allow_unisolated:",
+        "        if False:",
+        "격리 없는 실제 어댑터 허용",
+    ),
 ]
 
 

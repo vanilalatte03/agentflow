@@ -55,14 +55,10 @@ def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
     저장소 내용과 hook은 신뢰할 수 없는 입력이다 (v2 리뷰 2회차 지적).
     """
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-    proc = subprocess.run(  # noqa: S603  # nosec B603
-        [GIT, "-c", "core.hooksPath=/dev/null", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=120,
-    )
+    try:
+        proc = _run(args, cwd, env)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise GitError(f"git {' '.join(args[:3])} 실행 실패: {exc}") from exc
     if check and proc.returncode != 0:
         raise GitError(
             f"git {' '.join(args[:3])} 실패 (exit {proc.returncode}): {proc.stderr[-500:]}"
@@ -70,9 +66,23 @@ def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
     return proc.stdout
 
 
+def _run(args: Sequence[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603  # nosec B603
+        [GIT, "-c", "core.hooksPath=/dev/null", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
+    )
+
+
 def git_toplevel(path: Path) -> Path | None:
     """path가 Git 작업 트리 안이면 최상위 경로, 아니면 None."""
-    if not path.is_dir():
+    try:
+        if not path.is_dir():
+            return None
+    except OSError:
         return None
     try:
         out = run_git(["rev-parse", "--show-toplevel"], path)

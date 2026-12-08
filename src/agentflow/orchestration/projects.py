@@ -40,24 +40,37 @@ def register_project(
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, "경로가 비어 있음")
     if "\0" in repo_path or "\0" in requirements_path:
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, "경로에 NUL 문자가 있음")
-    raw = Path(repo_path).expanduser()
-    if not raw.exists():
+    try:
+        raw = Path(repo_path).expanduser().resolve()
+        exists = raw.is_dir()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # 없는 사용자의 홈(~x), 권한 없음, 너무 긴 경로 등도 구분된 4xx로 (v2 리뷰 4회차)
+        raise RegistrationError(
+            RegistrationErrorCode.PATH_NOT_FOUND, f"경로에 접근할 수 없음: {exc}"
+        ) from exc
+    if not exists:
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, f"경로 없음: {repo_path}")
-    top = git_toplevel(raw.resolve())
+    top = git_toplevel(raw)
     if top is None:
         raise RegistrationError(
             RegistrationErrorCode.NOT_A_GIT_REPOSITORY, f"Git 저장소가 아님: {repo_path}"
         )
-    req = Path(requirements_path).expanduser()
-    if not req.is_absolute():
-        req = top / req
-    req = req.resolve()
+    try:
+        req = Path(requirements_path).expanduser()
+        if not req.is_absolute():
+            req = top / req
+        req = req.resolve()
+        req_is_file = req.is_file()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RegistrationError(
+            RegistrationErrorCode.REQUIREMENTS_NOT_FOUND, f"요구사항 문서에 접근할 수 없음: {exc}"
+        ) from exc
     if not req.is_relative_to(top):
         raise RegistrationError(
             RegistrationErrorCode.REQUIREMENTS_OUTSIDE_REPO,
             f"요구사항 문서는 저장소 안에 있어야 함: {requirements_path}",
         )
-    if not req.is_file():
+    if not req_is_file:
         raise RegistrationError(
             RegistrationErrorCode.REQUIREMENTS_NOT_FOUND, f"요구사항 문서 없음: {requirements_path}"
         )

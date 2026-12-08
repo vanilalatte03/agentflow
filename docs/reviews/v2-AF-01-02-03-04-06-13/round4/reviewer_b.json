@@ -1,0 +1,68 @@
+{
+  "_meta": {
+    "commit_sha": "238ef45d49913e13fcb9d371159d0388c8d61d85",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 37,
+    "duration_ms": 110570,
+    "estimated_list_cost_usd": 1.3277082,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "238ef45d49913e13fcb9d371159d0388c8d61d85",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "tests/integration/test_persistence.py",
+        "line": 120,
+        "description": "AC-02.4의 DB 제약(부분 고유 인덱스 ux_one_approved_baseline_per_project, schema.py:79-84)을 실제로 검증하는 테스트가 없다. test_one_approved_baseline_per_project는 status='approved'인 기준선을 바로 INSERT해서 IntegrityError를 기대하는데, 이 삽입은 인덱스보다 먼저 트리거 trg_baseline_insert_draft(schema.py:275-279, 'NEW.status != draft'이면 ABORT)에 막힌다. 그래서 부분 고유 인덱스를 지워도 이 테스트는 계속 통과한다. scripts/mutation_check.py에도 이 인덱스에 대한 변형이 없다. 코드상으로는 인덱스가 있어 AC는 충족된 것으로 보이지만, 'DB/API 테스트 로그'라는 검증 증거가 AC-02.4 자체를 증명하지 못한다.",
+        "evidence": "schema.py:275-279 trg_baseline_insert_draft가 approved INSERT를 거절한다. test_persistence.py:120-122는 바로 그 INSERT를 근거로 삼는다. tests/ 어디에서도 'ux_one_approved'나 두 draft를 raw UPDATE로 승인하는 경로를 찾을 수 없다.",
+        "suggested_test": "v2를 approved로 둔 상태에서 draft v3를 만들고, raw SQL로 'UPDATE baselines SET status='approved' WHERE id=:v3'를 실행해 IntegrityError(UNIQUE constraint)를 확인한다. trg_baseline_version_forward와 상태 전이 트리거는 이 갱신을 통과시키므로, 이 경우 거절할 수 있는 것은 인덱스뿐이다. 이 인덱스를 지우는 변형도 mutation_check.py에 추가한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 100,
+        "description": "RunnerConfig의 기본값이 workspace=None, allowed_paths=['**']다. workspace를 지정하지 않으면 worktree 격리(AC-06.1)도, 허용 경로 검사(AC-06.3, runner.py:325-329에서 건너뜀)도 일어나지 않는다. 이때 에이전트는 workdir=None으로 호출되고 claude_code.py:121에서 cwd=None이 되어 현재 프로세스 디렉터리에서 실행된다. 기본값 '**'를 쓰면 ALWAYS_FORBIDDEN만 막히고 수용 테스트 수정은 막히지 않는다. 실제 진입점인 scripts/m2_real_run.py:92-93은 둘 다 명시하므로 지금 당장 AC를 위반하지는 않는다. 다만 격리를 선택 사항으로 두지 말고 실제 어댑터를 쓸 때는 강제하거나, 안전한 쪽(fail-closed)을 기본값으로 두는 편이 낫다.",
+        "evidence": "runner.py:100-103 기본값, runner.py:325-329 workspace None 분기, claude_code.py:121 cwd=None",
+        "suggested_test": "is_fake=False 어댑터에 workspace=None을 넘긴 RunnerConfig는 거절되거나 차단되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 843,
+        "description": "invalidate_task는 RUNNING, REVIEWING, VALIDATING 상태의 후속 작업을 그 자리에서 pending으로 돌리지 않는다. 실행 루프의 확인 지점(runner.py:282, 418, 448, 676)에 맡긴다. 같은 프로세스 안에서는 모든 출구 경로가 결국 PENDING으로 수렴하고, 이는 test_review_round1_fixes.py:63-96 등에서 확인된다. 하지만 실행 중 프로세스가 죽으면 그 작업은 중간 상태에 남는다. 이 저장소에는 그런 작업을 복구하는 경로(lease 만료 처리 등)를 찾지 못했다. 또 그때까지 리뷰와 검사 비용을 계속 쓴다. AC-03.4의 '모든 후속 작업을 pending으로'를 즉시 보장하지는 않는다는 점을 추적표에 명시하길 권한다. AF-10(재시작 복구) 범위와 겹치므로 확신도는 중간이다.",
+        "evidence": "runner.py:843 주석 '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다'. src에 recover나 stale 처리 함수가 없다(Grep 결과 없음).",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 292,
+        "description": "선행 작업 재확인(282행)과 _mark_verified의 잠금 하 재확인(674-685행) 사이에서 _integrate(292행)가 먼저 실행된다. 이 틈에 선행 작업이 무효화되면 후속 스냅샷은 통합 브랜치에 이미 병합되고 Integration 마커도 남는다. 작업 상태는 PENDING으로 바르게 돌아가지만, 통합 브랜치에는 무효화된 전제 위에서 만든 변경이 남는다. 재실행 때 같은 SHA면 652행이 재통합을 건너뛴다. 진행률과 상태 AC에는 영향이 없으며 AF-10 범위다.",
+        "evidence": "runner.py:282-296, 643-664, 674-685",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

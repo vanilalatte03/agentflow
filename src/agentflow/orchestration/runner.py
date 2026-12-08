@@ -99,8 +99,11 @@ class RunnerConfig:
     )
     workspace: WorktreeManager | None = None
     """설정하면 작업마다 Git worktree에서 구현하고, 스냅샷 SHA를 오케스트레이터가 만든다 (AF-06)."""
-    allowed_paths: list[str] = field(default_factory=lambda: ["**"])
-    """구현 에이전트가 바꿀 수 있는 경로 (glob). 밖을 바꾸면 그 스냅샷은 실패한다 (AC-06.3)."""
+    allowed_paths: list[str] = field(default_factory=lambda: list[str]())
+    """구현 에이전트가 바꿀 수 있는 경로 (glob). 밖을 바꾸면 그 스냅샷은 실패한다 (AC-06.3).
+    기본값은 빈 목록(아무것도 허용 안 함). 명시해야만 열린다 (fail-closed, v2 리뷰 4회차)."""
+    allow_unisolated: bool = False
+    """작업 공간 없이 실제(non-fake) 어댑터를 쓰는 것을 허용할지. 테스트 스텁 전용."""
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -137,6 +140,10 @@ class TaskRunner:
         self._sf = session_factory
         self._adapters = adapters
         self._config = config
+        real = sorted({a.name for a in adapters.values() if a.name != "fake"})
+        if real and config.workspace is None and not config.allow_unisolated:
+            # 실제 에이전트를 격리 없이(현재 디렉터리에서) 돌리지 않는다 (fail-closed)
+            raise ValueError(f"실제 어댑터 {real}는 작업 공간(workspace) 없이 실행할 수 없음")
         self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
 
     # ------------------------------------------------------------------ run
@@ -822,6 +829,9 @@ def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
     실행 중인 후속 작업은 통합 직전 선행 재확인이 막는다.
     무효화된 작업 ID 목록(자기 자신 포함)을 돌려준다.
     """
+    # 읽기 전에 쓰기 잠금을 잡는다. 동시에 두 번 무효화해도 오래된 상태로 판단하지 않게 한다.
+    session.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
+    session.expire_all()
     task = session.get_one(Task, task_id)
     _invalidate_one(session, task_id, {"reason": reason})
     invalidated = [task_id]

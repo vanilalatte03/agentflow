@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "238ef45d49913e13fcb9d371159d0388c8d61d85",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 17,
+    "duration_ms": 145460,
+    "estimated_list_cost_usd": 0.9394560000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "238ef45d49913e13fcb9d371159d0388c8d61d85",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 43,
+        "description": "Some kinds of missing or unreachable path crash with 500 instead of a 4xx with a distinct error code. Three cases: (1) `Path(repo_path).expanduser()` raises RuntimeError on Python 3.12 when the home directory can't be found (e.g. \"~nosuchuser/repo\"). (2) `raw.exists()` only swallows ENOENT, ENOTDIR, EBADF and ELOOP; PermissionError (EACCES) and ENAMETOOLONG propagate. (3) The same applies to `requirements_path` (lines 51, 60) and to subprocess.TimeoutExpired from `git_toplevel`. `post_project` (api/app.py:131-138) only catches RegistrationError, so all of these become an unstructured 500. AC-01.2 requires a missing path to be rejected with a 4xx and a distinguishable code.",
+        "evidence": "projects.py:43 `raw = Path(repo_path).expanduser()`; :44 `if not raw.exists()`; app.py:136 `except RegistrationError` only. In CPython 3.12, pathlib `_IGNORED_ERRNOS = (ENOENT, ENOTDIR, EBADF, ELOOP)`, so other OSErrors are re-raised.",
+        "suggested_test": "POST /projects with repo_path='~nosuchuser_xyz/repo', with a path component longer than 255 chars, and with a path under a chmod 000 directory. Each should return 400 with code=path_not_found (or a separate code such as path_inaccessible).",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-13",
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 61,
+        "description": "The progress denominator can be 0, and then the progress API fails with ZeroDivisionError (500). `create_baseline` rejects an empty list of requirements. However, `DELETE /requirements/{id}` (app.py:226) lets you delete every requirement of a draft baseline, and `approve_baseline` (planning.py:78) does not check that requirements exist. That makes an approved baseline with total_weight=0 possible, and `floor_percent_display` computes `(numerator*1000)//0`. It also fixes is_complete at 0==0, i.e. True.",
+        "evidence": "planning.py:117-124 delete_requirement allows deletion on draft; planning.py:78-104 has no empty check; progress.py:61 `tenths = (numerator * 1000) // denominator`",
+        "suggested_test": "Create a draft with 1 requirement → DELETE that requirement → approve → GET /projects/{id}/progress. Expect approval to be rejected with 409/400, or progress not to return 500.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 292,
+        "description": "The integration step (a side effect) runs before the final dependency recheck. Suppose the dependency is invalidated between the check at line 282 and the recheck in `_mark_verified` (line 676). The `_integrator.integrate` call during that window (an actual merge from M2 on) has already finished and its Integration marker is recorded, but the task goes back to PENDING. Integration-branch code built on a broken premise stays in place. Also, when the same SHA is re-run later, `_integrate` skips integration because the marker exists (line 645-651). The task state does follow AC-03.4, but the integration result and the state diverge.",
+        "evidence": "runner.py:282 `_dependencies_still_verified` → :292 `await self._integrate` (marker commit at :654-663) → :674-685 recheck in `_mark_verified` returns PENDING (no integration rollback or marker cleanup)",
+        "suggested_test": "Use an Integrator stub that calls invalidate_task on the prerequisite task inside integrate(). Check that the follow-up task ends PENDING, and record how the Integration marker and integration-branch state are handled.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 843,
+        "description": "`invalidate_task` does not change follow-up tasks in RUNNING through INTEGRATING. It relies on the run loop to send them to PENDING before integration or before recording the result. If the run loop is gone (e.g. process crash), those tasks stay out of PENDING, which is short of AC-03.4's wording that all follow-up tasks return to pending. This is a known limitation that depends on the M4 lease/recovery work, so I rated it low. I have not confirmed whether it is tracked in the traceability doc.",
+        "evidence": "runner.py:843 comment: '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.'",
+        "suggested_test": "Leave a follow-up task in REVIEWING with no run loop, call invalidate_task on its prerequisite, then confirm the state stays as-is (document it), or confirm it is moved to PENDING when recovery runs.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 825,
+        "description": "`invalidate_task` reads the task with get_one first. Under pysqlite's legacy transaction control, BEGIN is not issued until the first DML, so this read happens outside the write lock. If the same task is invalidated twice concurrently, the second call can apply VERIFIED→PENDING to a stale status. The DB may already be READY, and the READY→PENDING pair is allowed by the trigger, so the update passes without error and records a duplicate invalidation event and a spurious state change. Other functions (`_claim`, `_mark_verified`) take the write lock first with an UPDATE, but this one does not. I believe it's an edge case, but I have not reproduced it.",
+        "evidence": "runner.py:825 `task = session.get_one(Task, task_id)` → :826 `_invalidate_one` → apply_event:751-754 decides the transition from the identity-map value",
+        "suggested_test": "Call invalidate_task on the same VERIFIED task from two sessions in sequence (the second session loads the task before the first commits). The second should fail with IllegalTransitionError.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/orchestration/planning.py",
+        "line": 117,
+        "description": "Deleting a draft requirement does not check whether another requirement's depends_on points to it, so depends_on_json can be left dangling. `create_baseline` validates unknown dependencies and cycles, but that guarantee is lost after deletion. AC-02.1 requires dependencies to be stored and read back as-is, so this can lead to a baseline containing dependencies that don't exist.",
+        "evidence": "planning.py:117-124 has no dependency-reference check",
+        "suggested_test": "Create a draft with AF-A and AF-B depending on AF-A → DELETE AF-A. Expect 409, or the reference to be validated again before approval.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
