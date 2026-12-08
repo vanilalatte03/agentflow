@@ -15,7 +15,7 @@ from agentflow.orchestration.planning import (
 )
 from agentflow.orchestration.runner import invalidate_task
 from agentflow.persistence.schema import Event, Task
-from conftest import requirement_specs, seed
+from conftest import drive_to_verified, requirement_specs, seed
 
 CHAIN = [
     TaskSpec("T-1", "a", ["R-01"]),
@@ -48,7 +48,7 @@ def test_dependent_not_ready_until_prerequisite_verified(sf: sessionmaker[Sessio
     seeded = seed(sf, tasks=CHAIN, reqs=requirement_specs(2))
     assert statuses(sf) == {"T-1": "ready", "T-2": "pending"}
     with sf.begin() as s:
-        s.get_one(Task, seeded.task_ids["T-1"]).status = "verified"
+        drive_to_verified(s, seeded.task_ids["T-1"])
         refresh_readiness(s, seeded.project_id)
     assert statuses(sf) == {"T-1": "verified", "T-2": "ready"}
 
@@ -57,7 +57,7 @@ def test_invalidation_reverts_dependent_ready(sf: sessionmaker[Session]) -> None
     """AC-03.4 [추가]: 선행 작업 검증이 무효화되면 ready였던 후속 작업도 pending."""
     seeded = seed(sf, tasks=CHAIN, reqs=requirement_specs(2))
     with sf.begin() as s:
-        s.get_one(Task, seeded.task_ids["T-1"]).status = "verified"
+        drive_to_verified(s, seeded.task_ids["T-1"])
         refresh_readiness(s, seeded.project_id)
     with sf() as s:
         last_event = s.scalars(select(Event.id).order_by(Event.id.desc())).first() or 0

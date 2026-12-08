@@ -1,0 +1,106 @@
+{
+  "_meta": {
+    "commit_sha": "fe0d6df0a5507aa958bdf8b29a8e400603533d2d",
+    "adapter": "claude_code_cli",
+    "cli_version": "2.1.339",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "num_turns": 23,
+    "duration_ms": 96203,
+    "estimated_list_cost_usd": 0.7948162000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M1-AF-03-04-13",
+    "commit_sha": "fe0d6df0a5507aa958bdf8b29a8e400603533d2d",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "requirement_id": "AF-04",
+        "severity": "high",
+        "violates_acceptance_criteria": true,
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 122,
+        "description": "AC-04.3 asks that a transition missing from the state machine be rejected before it is saved. In this commit that only holds if every caller goes through transition() (states.py:85). Task.status is a plain column, and its only DB check (schema.py:114 ck_task_status) restricts the value set, not the from→to pair. There is no ORM validator, before_flush hook, or trigger (grepping src for validates/before_flush/listens_for finds nothing). As a result, an illegal transition such as READY→VERIFIED is committed as-is. The test suite does exactly this: test_planning.py:51 and :60 write 'verified' directly onto a task in READY and commit it. That contradicts ADR-0007's claim that the DB is the last line of defense. The AC-04.3 tests (tests/unit/test_states.py) only check the pure transition() function and never show that the save is rejected.",
+        "evidence": "schema.py:122 `status: Mapped[str] = mapped_column(String(20), default=TaskStatus.PENDING.value)`; schema.py:114 only `status IN (...)`; tests/integration/test_planning.py:51 `s.get_one(Task, ...).status = \"verified\"` (ready→verified) commits successfully",
+        "suggested_test": "(1) Change the task status directly from READY to VERIFIED via ORM or raw SQL, flush/commit, and assert it is rejected (IntegrityError or IllegalTransitionError). (2) Force an illegal event through TaskRunner._move, then assert in a new session that the DB status and the Event count are unchanged. Possible implementations: a before_flush hook that compares the old and new value from get_history against TRANSITIONS, or a BEFORE UPDATE OF status trigger on tasks that checks an allowed (old, new) table."
+      },
+      {
+        "requirement_id": "AF-03",
+        "severity": "medium",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/planning.py",
+        "line": 144,
+        "description": "AC-03.3 has a latent gap. refresh_readiness only recalculates tasks in PENDING or READY. Meanwhile, the RETRY_WAIT→READY (states.py:67) and BLOCKED→READY/UNBLOCK (states.py:69) transitions, and the runner's _retry_or_block (runner.py:284), enter READY without checking dependencies. If a predecessor is invalidated by invalidate_task while the successor is RUNNING through INTEGRATING, RETRY_WAIT, or BLOCKED, the successor can become READY again or even reach VERIFIED. M1 has concurrency 1 and no code path calls UNBLOCK yet, so I don't consider this violated today. Two things still look risky: the dependency check is not enforced on every path into READY, and invalidate_task takes no lock. Also, invalidation does not propagate transitively: a successor that is already VERIFIED stays VERIFIED (runner.py:561-579). The successor's evidence was built on top of the invalidated work, which doesn't fit the PRD §5.1 invalidation rule that AC-03.4 cites as its reason. I'm not certain whether the requirement intends transitive invalidation.",
+        "evidence": "planning.py:144-147 only handles PENDING/READY; runner.py:284 `return self._move(run_id, task_id, TaskEvent.RETRY)` has no dependency check",
+        "suggested_test": "Put T-2 in BLOCKED or RETRY_WAIT, invalidate T-1, then apply UNBLOCK/RETRY and assert T-2 does not become READY (or returns to PENDING). Separately, with chain T-1→T-2→T-3, invalidate T-1 and check what happens to T-2 (VERIFIED) and T-3 (READY)."
+      },
+      {
+        "requirement_id": "AF-13",
+        "severity": "medium",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 65,
+        "description": "When one requirement maps to several tasks, the numerator looks only at the single most recent task_verified Verification (order_by id desc).first(). If T-1 was verified with fake evidence and T-2 later with real evidence, the requirement counts toward verified_weight, the real numerator, even though part of its evidence is fake. That contradicts ADR-0008 and the module docstring (lines 4-5), which require excluding requirements verified only by fake evidence. The latest row also isn't checked against the task's current verified_sha or status, so a row left over from an earlier verification can be used. The test (test_progress.py) only covers a single task.",
+        "evidence": "progress.py:65-79: only `latest.is_fake` is checked; there is no per-task aggregation",
+        "suggested_test": "Map R-01 to both T-1 and T-2. Record T-1 with a fake Verification and T-2 with a real one, then assert verified_weight==0 and fake_verified_weight==weight."
+      },
+      {
+        "requirement_id": "AF-04",
+        "severity": "medium",
+        "violates_acceptance_criteria": false,
+        "file": "tests/integration/test_persistence.py",
+        "line": 163,
+        "description": "The AC-04.2 restart test is weak. The AC and the evidence requirement call for a restart integration test with a newly started process, but this test only calls dispose() and creates a new engine inside the same pytest process. It also checks only Task.status and Baseline.status. It does not confirm that the execution history named in AC-04.1 (Run, Attempt, Event, Verification) or fields such as retry_count/snapshot_sha/verified_sha are restored. The committed state is also set by assigning status directly, not through a real run, so it doesn't reflect a realistic state.",
+        "evidence": "test_persistence.py:166-175",
+        "suggested_test": "Run run_project with FakeAdapter, then read the same DB file from a subprocess (python -I -c ...) and compare the task/run/attempt/event row counts and key fields with the original values."
+      },
+      {
+        "requirement_id": "AF-03",
+        "severity": "low",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/domain/plan.py",
+        "line": 76,
+        "description": "validate_plan does not reject duplicates inside requirement_ids or depends_on (for example [\"R-01\",\"R-01\"]). They pass validation and then fail at create_tasks with a composite-PK IntegrityError (planning.py:120, :123), which is not a PlanValidationError. Also, test_three_node_cycle_reports_path checks only set equality and start==end, not that the path follows real edges, and the multi-node cycle case is not tested through the DB (create_tasks).",
+        "evidence": "plan.py:76-84; tests/unit/test_plan.py:53-55",
+        "suggested_test": "Assert that TaskSpec('A','a',['R-01','R-01']) raises PlanValidationError. Also assert that for every consecutive pair (x,y) in the cycle path, y ∈ deps[x]."
+      },
+      {
+        "requirement_id": "AF-03",
+        "severity": "low",
+        "violates_acceptance_criteria": false,
+        "file": "tests/integration/test_planning.py",
+        "line": 46,
+        "description": "There is no counterexample test for AC-03.3 with multiple predecessors (only one of two predecessors verified, so the successor should stay pending). There is also no test that a predecessor in BLOCKED or RETRY_WAIT keeps the successor PENDING. The all() logic looks correct in code (planning.py:141), but it is not pinned by a test.",
+        "evidence": "test_planning.py:20-23 CHAIN has only one predecessor",
+        "suggested_test": "With T-3 depends_on [T-1,T-2], verify only T-1 and assert T-3 == pending."
+      },
+      {
+        "requirement_id": "AF-13",
+        "severity": "low",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 28,
+        "description": "For AC-13.5, Progress exposes only raw counts (tasks_total, tasks_verified). There is no task completion rate formatted like the display property with floor rounding. The AC can be read as satisfied, but if the rate is computed in the UI, the AC-13.3 floor rule may not be applied to it.",
+        "evidence": "progress.py:28-29, 31-34",
+        "suggested_test": null
+      },
+      {
+        "requirement_id": null,
+        "severity": "low",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 148,
+        "description": "_next_ready, _finish_run, and refresh_readiness query tasks by project_id only, without filtering by baseline_id. After a new baseline is approved, tasks from the superseded baseline still get run, and run status is judged with old-baseline tasks mixed in. Progress itself (AC-13.6) is filtered correctly.",
+        "evidence": "runner.py:141-143, 148; planning.py:135",
+        "suggested_test": "After approving v2, put a v1 task in READY, run run_project, and assert the v1 task is not executed."
+      }
+    ]
+  }
+}

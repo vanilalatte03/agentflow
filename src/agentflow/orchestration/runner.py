@@ -46,7 +46,11 @@ from agentflow.domain.models import (
     Severity,
 )
 from agentflow.domain.states import TaskEvent, TaskStatus, transition
-from agentflow.orchestration.planning import refresh_readiness
+from agentflow.orchestration.planning import (
+    approved_baseline_id,
+    dependencies_verified,
+    refresh_readiness,
+)
 from agentflow.persistence.schema import (
     Attempt,
     Event,
@@ -130,22 +134,28 @@ class TaskRunner:
     async def run_project(self, project_id: int) -> int:
         """ready 작업을 하나씩(동시성 1) 끝까지 실행한다. 더 이상 ready가 없으면 멈춘다."""
         run_id = self.start_run(project_id)
+        with self._sf.begin() as s:
+            # 이전 실행이 중간에 멈췄어도 준비 상태를 다시 계산하고 시작한다 (리뷰 1회차 지적).
+            refresh_readiness(s, project_id)
         while (task_id := self._next_ready(project_id)) is not None:
             await self.run_task(run_id, task_id)
         self._finish_run(run_id, project_id)
         return run_id
 
     def _next_ready(self, project_id: int) -> int | None:
+        """승인된 기준선의 READY 작업만 고른다. 대체된 기준선의 작업은 실행하지 않는다."""
         with self._sf() as s:
+            baseline_id = approved_baseline_id(s, project_id)
             return s.scalars(
                 select(Task.id)
-                .where(Task.project_id == project_id, Task.status == TaskStatus.READY.value)
+                .where(Task.baseline_id == baseline_id, Task.status == TaskStatus.READY.value)
                 .order_by(Task.id)
             ).first()
 
     def _finish_run(self, run_id: int, project_id: int) -> None:
         with self._sf.begin() as s:
-            statuses = set(s.scalars(select(Task.status).where(Task.project_id == project_id)))
+            baseline_id = approved_baseline_id(s, project_id)
+            statuses = set(s.scalars(select(Task.status).where(Task.baseline_id == baseline_id)))
             run = s.get_one(Run, run_id)
             run.status = "completed" if statuses == {TaskStatus.VERIFIED.value} else "blocked"
             run.stopped_at = utcnow()
@@ -214,6 +224,14 @@ class TaskRunner:
                 continue
             self._move(run_id, task_id, TaskEvent.GATE_PASSED)
 
+            if not self._dependencies_still_verified(task_id):
+                # 실행 중에 선행 작업 검증이 무효화되었다. 통과시키지 않고 재시도 경로로 보내면
+                # _retry_or_block의 준비 상태 재계산이 이 작업을 PENDING으로 돌려보낸다.
+                feedback = []
+                self._move(
+                    run_id, task_id, TaskEvent.INTEGRATION_FAILED, {"reason": "선행 작업 검증 상실"}
+                )
+                continue
             if not await self._integrate(run_id, ctx, sha):
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
@@ -254,40 +272,34 @@ class TaskRunner:
     ) -> TaskStatus:
         """상태 전이 1회 = 트랜잭션 1회. 표에 없는 전이면 예외로 아무것도 바뀌지 않는다."""
         with self._sf.begin() as s:
-            task = s.get_one(Task, task_id)
-            old = TaskStatus(task.status)
-            new = transition(old, event)
-            task.status = new.value
-            body = {"from": old.value, "to": new.value, **(payload or {})}
-            s.add(
-                Event(
-                    run_id=run_id,
-                    task_id=task_id,
-                    event_type=f"task_{event.value}",
-                    payload_json=json.dumps(body, ensure_ascii=False),
-                )
-            )
-            return new
+            return apply_event(s, run_id, task_id, event, payload)
+
+    def _dependencies_still_verified(self, task_id: int) -> bool:
+        with self._sf() as s:
+            return dependencies_verified(s, task_id)
 
     def _retry_or_block(self, run_id: int, task_id: int) -> TaskStatus:
+        """재시도 또는 차단. READY로 돌아갈 때는 선행 작업을 다시 확인한다 (AC-03.3).
+
+        카운터, 상태 전이, 요구사항 상태, 준비 상태 재계산을 한 트랜잭션으로 묶는다.
+        """
         with self._sf.begin() as s:
             task = s.get_one(Task, task_id)
-            exhausted = task.retry_count >= self._config.max_fix_retries
-            if not exhausted:
-                task.retry_count += 1
-            else:
+            if task.retry_count >= self._config.max_fix_retries:
                 task.blocked_reason = f"수정 재시도 한도({self._config.max_fix_retries}회) 초과"
-        if exhausted:
-            new = self._move(run_id, task_id, TaskEvent.RETRY_EXHAUSTED)
-            self._sync_requirements(task_id)
-            return new
-        return self._move(run_id, task_id, TaskEvent.RETRY)
+                apply_event(s, run_id, task_id, TaskEvent.RETRY_EXHAUSTED)
+                sync_requirement_statuses(s, task_id)
+            else:
+                task.retry_count += 1
+                apply_event(s, run_id, task_id, TaskEvent.RETRY)
+                refresh_readiness(s, task.project_id)
+            return TaskStatus(task.status)
 
     def _block(self, run_id: int, task_id: int, reason: str) -> None:
         with self._sf.begin() as s:
             s.get_one(Task, task_id).blocked_reason = reason
-        self._move(run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason})
-        self._sync_requirements(task_id)
+            apply_event(s, run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason})
+            sync_requirement_statuses(s, task_id)
 
     def _set_snapshot(self, task_id: int, sha: str) -> None:
         with self._sf.begin() as s:
@@ -477,8 +489,13 @@ class TaskRunner:
         return True
 
     def _mark_verified(self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool) -> None:
-        self._move(run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
+        """VERIFIED 전이, 증거 기록, 요구사항 상태, 후속 작업 준비를 한 트랜잭션으로 처리한다.
+
+        중간에 프로세스가 죽어도 'VERIFIED인데 증거가 없는' 상태가 커밋되지 않는다.
+        (리뷰 1회차 지적)
+        """
         with self._sf.begin() as s:
+            apply_event(s, run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
             task = s.get_one(Task, ctx.task_id)
             task.verified_sha = sha
             for req_id in s.scalars(
@@ -495,13 +512,9 @@ class TaskRunner:
                         is_fake=is_fake,
                     )
                 )
-        self._sync_requirements(ctx.task_id)
-        with self._sf.begin() as s:
-            refresh_readiness(s, s.get_one(Task, ctx.task_id).project_id)
-
-    def _sync_requirements(self, task_id: int) -> None:
-        with self._sf.begin() as s:
-            sync_requirement_statuses(s, task_id)
+            s.flush()
+            sync_requirement_statuses(s, ctx.task_id)
+            refresh_readiness(s, task.project_id)
 
     # -------------------------------------------------------------- prompts
     @staticmethod
@@ -525,6 +538,31 @@ class TaskRunner:
             "commit_sha": sha,
         }
         return json.dumps(body, ensure_ascii=False, indent=2)
+
+
+def apply_event(
+    session: Session,
+    run_id: int | None,
+    task_id: int,
+    event: TaskEvent,
+    payload: dict[str, Any] | None = None,
+) -> TaskStatus:
+    """주어진 세션 안에서 상태 전이 1회와 이벤트 기록. 커밋은 호출자가 한다."""
+    task = session.get_one(Task, task_id)
+    old = TaskStatus(task.status)
+    new = transition(old, event)
+    task.status = new.value
+    body = {"from": old.value, "to": new.value, **(payload or {})}
+    session.add(
+        Event(
+            run_id=run_id,
+            task_id=task_id,
+            event_type=f"task_{event.value}",
+            payload_json=json.dumps(body, ensure_ascii=False),
+        )
+    )
+    session.flush()
+    return new
 
 
 def sync_requirement_statuses(session: Session, task_id: int) -> None:
@@ -564,16 +602,8 @@ def invalidate_task(session: Session, task_id: int, reason: str) -> None:
     요구사항 상태와 후속 작업의 준비 상태도 다시 계산한다 (AC-13.4, AC-03.4).
     """
     task = session.get_one(Task, task_id)
-    old = TaskStatus(task.status)
-    task.status = transition(old, TaskEvent.INVALIDATE).value
+    apply_event(session, None, task_id, TaskEvent.INVALIDATE, {"reason": reason})
     task.verified_sha = None
-    session.add(
-        Event(
-            task_id=task_id,
-            event_type="task_invalidate",
-            payload_json=json.dumps({"reason": reason}, ensure_ascii=False),
-        )
-    )
     session.flush()
     sync_requirement_statuses(session, task_id)
     refresh_readiness(session, task.project_id)

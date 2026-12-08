@@ -20,13 +20,16 @@ from sqlalchemy.orm import Session, sessionmaker
 from agentflow.agents.fake import FakeReply
 from agentflow.domain.models import AgentRequest, AgentRole
 from agentflow.domain.plan import RequirementSpec, TaskSpec
+from agentflow.domain.states import TaskEvent
 from agentflow.orchestration.planning import (
     approve_baseline,
     create_baseline,
     create_project,
     create_tasks,
 )
+from agentflow.orchestration.runner import apply_event
 from agentflow.persistence.db import init_db, make_engine, make_session_factory
+from agentflow.persistence.schema import Task
 from agentflow.quality.checks import CheckSpec
 
 PY = sys.executable
@@ -71,6 +74,23 @@ def seed(
         approve_baseline(s, baseline.id)
         created = create_tasks(s, baseline.id, tasks)
         return Seeded(project.id, baseline.id, {t.key: t.id for t in created})
+
+
+def drive_to_verified(s: Session, task_id: int, sha: str = "sha") -> None:
+    """READY 작업을 합법 전이만으로 VERIFIED까지 진행시킨다 (테스트 준비용).
+
+    DB 트리거가 불법 전이를 거절하므로, 테스트도 상태를 직접 대입할 수 없다.
+    """
+    for event in (
+        TaskEvent.START,
+        TaskEvent.SNAPSHOT_CREATED,
+        TaskEvent.REVIEWS_PASSED,
+        TaskEvent.GATE_PASSED,
+        TaskEvent.INTEGRATION_PASSED,
+    ):
+        apply_event(s, None, task_id, event)
+    s.get_one(Task, task_id).verified_sha = sha
+    s.flush()
 
 
 # ---------------------------------------------------------------- fake replies

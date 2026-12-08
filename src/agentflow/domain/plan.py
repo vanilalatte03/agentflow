@@ -74,6 +74,10 @@ def validate_plan(tasks: Sequence[TaskSpec], requirement_ids: Iterable[str]) -> 
         raise PlanValidationError("작업 키 중복")
     key_set = set(keys)
     for t in tasks:
+        if len(set(t.requirement_ids)) != len(t.requirement_ids):
+            raise PlanValidationError(f"{t.key}: 요구사항 매핑 중복")
+        if len(set(t.depends_on)) != len(t.depends_on):
+            raise PlanValidationError(f"{t.key}: 선행 작업 중복")
         if not t.requirement_ids:
             raise PlanValidationError(f"{t.key}: 요구사항 매핑이 없음")
         unknown = set(t.requirement_ids) - known_reqs

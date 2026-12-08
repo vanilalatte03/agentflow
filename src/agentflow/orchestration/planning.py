@@ -127,12 +127,59 @@ def create_tasks(session: Session, baseline_id: int, specs: Sequence[TaskSpec]) 
     return list(tasks.values())
 
 
+def approved_baseline_id(session: Session, project_id: int) -> int | None:
+    return session.scalars(
+        select(Baseline.id).where(Baseline.project_id == project_id, Baseline.status == "approved")
+    ).one_or_none()
+
+
+def dependencies_verified(session: Session, task_id: int) -> bool:
+    """선행 작업이 모두 VERIFIED인가 (AC-03.3)."""
+    dep_ids = list(
+        session.scalars(
+            select(TaskDependency.depends_on_task_id).where(TaskDependency.task_id == task_id)
+        )
+    )
+    if not dep_ids:
+        return True
+    statuses = session.scalars(select(Task.status).where(Task.id.in_(dep_ids)))
+    return all(s == TaskStatus.VERIFIED.value for s in statuses)
+
+
+def unblock_task(session: Session, task_id: int, reason: str) -> TaskStatus:
+    """사람이 차단 원인을 해결한 뒤 BLOCKED에서 다시 진행시킨다.
+
+    재시도 예산은 새로 준다 (사람의 판단이 개입했으므로). 선행 작업이 verified가 아니면
+    refresh_readiness가 곧바로 PENDING으로 돌려보낸다 (리뷰 1회차 지적: UNBLOCK 경로의 의존성 우회).
+    """
+    task = session.get_one(Task, task_id)
+    old = TaskStatus(task.status)
+    task.status = transition(old, TaskEvent.UNBLOCK).value
+    task.retry_count = 0
+    task.blocked_reason = None
+    session.add(
+        Event(
+            task_id=task_id,
+            event_type="task_unblock",
+            payload_json=json.dumps(
+                {"from": old.value, "to": task.status, "reason": reason}, ensure_ascii=False
+            ),
+        )
+    )
+    session.flush()
+    refresh_readiness(session, task.project_id)
+    return TaskStatus(task.status)
+
+
 def refresh_readiness(session: Session, project_id: int) -> None:
     """선행 작업이 모두 verified인 pending 작업은 ready로, 아닌 ready 작업은 pending으로.
 
-    AC-03.3, AC-03.4. 상태 변경은 반드시 transition()을 거친다.
+    AC-03.3, AC-03.4. 승인된 기준선의 작업만 대상이다. 상태 변경은 반드시 transition()을 거친다.
     """
-    tasks = list(session.scalars(select(Task).where(Task.project_id == project_id)))
+    baseline_id = approved_baseline_id(session, project_id)
+    if baseline_id is None:
+        return
+    tasks = list(session.scalars(select(Task).where(Task.baseline_id == baseline_id)))
     status_by_id = {t.id: TaskStatus(t.status) for t in tasks}
     deps: dict[int, list[int]] = {t.id: [] for t in tasks}
     for d in session.scalars(select(TaskDependency).where(TaskDependency.task_id.in_(list(deps)))):

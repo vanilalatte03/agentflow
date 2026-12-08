@@ -27,7 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from agentflow.domain.states import TaskStatus
+from agentflow.domain.states import TRANSITIONS, TaskStatus
 
 
 def utcnow() -> datetime:
@@ -110,7 +110,7 @@ class Requirement(Base):
 class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
-        UniqueConstraint("project_id", "key"),
+        UniqueConstraint("baseline_id", "key"),
         CheckConstraint(_in("status", [s.value for s in TaskStatus]), name="ck_task_status"),
         CheckConstraint("retry_count >= 0", name="ck_task_retry"),
     )
@@ -270,3 +270,32 @@ _TRIGGERS = [
 
 for _ddl in _TRIGGERS:
     event.listen(Requirement.__table__, "after_create", DDL(_ddl))
+
+
+def _allowed_status_pairs() -> str:
+    """상태 전이 표에서 (이전, 다음) 상태 쌍을 뽑아 SQL 조건으로 만든다.
+
+    표가 바뀌면 트리거도 함께 바뀐다. 표와 트리거가 따로 놀 수 없게 하기 위함이다.
+    """
+    pairs = sorted({(src.value, dst.value) for (src, _evt), dst in TRANSITIONS.items()})
+    return " OR ".join(f"(OLD.status = '{a}' AND NEW.status = '{b}')" for a, b in pairs)
+
+
+# 작업 상태 전이 강제 (AC-04.3). 서비스 코드를 우회한 갱신도 표에 없는 전이면 거절한다 (ADR-0007).
+_TASK_TRIGGERS = [
+    f"""
+    CREATE TRIGGER trg_task_status_transition
+    BEFORE UPDATE OF status ON tasks
+    WHEN NEW.status != OLD.status AND NOT ({_allowed_status_pairs()})
+    BEGIN SELECT RAISE(ABORT, 'illegal_transition'); END;
+    """,
+    """
+    CREATE TRIGGER trg_task_initial_status
+    BEFORE INSERT ON tasks
+    WHEN NEW.status != 'pending'
+    BEGIN SELECT RAISE(ABORT, 'illegal_initial_status'); END;
+    """,
+]
+
+for _ddl in _TASK_TRIGGERS:
+    event.listen(Task.__table__, "after_create", DDL(_ddl))

@@ -1,0 +1,106 @@
+{
+  "_meta": {
+    "commit_sha": "fe0d6df0a5507aa958bdf8b29a8e400603533d2d",
+    "adapter": "claude_code_cli",
+    "cli_version": "2.1.339",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "num_turns": 14,
+    "duration_ms": 90419,
+    "estimated_list_cost_usd": 0.6196075999999999,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M1-AF-03-04-13",
+    "commit_sha": "fe0d6df0a5507aa958bdf8b29a8e400603533d2d",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-03",
+        "violates_acceptance_criteria": true,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 284,
+        "description": "AC-03.3은 선행 작업이 verified가 아니면 후속 작업이 ready가 되지 않아야 한다고 요구한다. 그런데 의존성 검사는 refresh_readiness의 PENDING→READY 경로(planning.py:144-147)에서만 한다. RETRY_WAIT --RETRY--> READY(states.py:67)와 BLOCKED --UNBLOCK--> READY(states.py:69)는 선행 작업 상태를 보지 않고 바로 READY로 보낸다. _retry_or_block(runner.py:272-284)도 의존성 확인 없이 RETRY를 적용한다. refresh_readiness는 PENDING/READY만 다시 계산하고 RUNNING/REVIEWING/VALIDATING/INTEGRATING/RETRY_WAIT/BLOCKED는 건너뛴다. 그래서 후속 작업 B가 실행 중일 때 다른 세션에서 선행 작업 A를 무효화하면(invalidate_task, runner.py:561) 다음 두 경우가 생긴다. (1) B가 게이트나 리뷰에서 실패하면 RETRY_WAIT→RETRY→READY→START로 A가 pending인데도 다시 실행된다. (2) B가 통과하면 A가 verified가 아닌 상태에서 VERIFIED가 된다. BLOCKED 작업을 UNBLOCK할 때도 같은 우회가 생긴다.",
+        "evidence": "states.py:67 (S.RETRY_WAIT, E.RETRY): S.READY; states.py:69 (S.BLOCKED, E.UNBLOCK): S.READY; planning.py:144-147은 PENDING/READY만 처리; runner.py:284 return self._move(run_id, task_id, TaskEvent.RETRY)",
+        "suggested_test": "A→B 계획에서 A를 verified로 만들고 B를 RUNNING까지 진행한다. 그 상태에서 invalidate_task(A)를 호출하고 B를 GATE_FAILED로 RETRY_WAIT에 넣은 뒤 _retry_or_block을 실행한다. B가 READY가 되지 않아야 한다(PENDING으로 가야 한다). BLOCKED→UNBLOCK에도 같은 검사를 둔다."
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 579,
+        "description": "무효화가 전이되지 않는다. A→B→C에서 B와 A가 verified이고 C가 ready일 때 A를 무효화하면 B는 VERIFIED로 남는다(refresh_readiness는 READY/PENDING만 건드림). 그래서 C도 READY로 남고, 근거가 무효화된 B의 검증 위에서 실행된다. AC-03.4 문구(직접 선행)는 만족하지만 PRD §5.1 무효화 규칙을 일관되게 적용한다는 [추가] 이유와 맞지 않는다. 설계 결정이 필요하다.",
+        "evidence": "invalidate_task는 대상 작업 하나만 VERIFIED→PENDING으로 바꾸고 refresh_readiness만 호출한다 (runner.py:566-579).",
+        "suggested_test": "A→B→C 체인에서 A를 무효화했을 때 B/C 상태와 진행률이 어떻게 되어야 하는지 명시적으로 검증하는 테스트"
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-13",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 65,
+        "description": "요구사항이 여러 작업에 매핑되면 진행률은 가장 최근 task_verified Verification 1건의 is_fake만 본다. T1이 Fake 증거로, T2가 실제 증거로 verified이면 latest가 T2의 것이므로 요구사항 전체가 실제 검증으로 분자에 들어간다. ADR-0008/모듈 docstring(4-5행)은 'Fake 증거로만 verified인 요구사항은 분자에서 제외'라고 하지만, 일부가 Fake인 경우는 처리하지 않는다. 또 latest는 무효화 이전 실행의 행일 수도 있다(무효화 시 Verification을 무효로 표시하지 않음).",
+        "evidence": "progress.py:65-79: order_by(Verification.id.desc()).first() 한 건만 보고 is_fake를 판단",
+        "suggested_test": "요구사항 R에 T1(fake), T2(real)를 매핑하고 둘 다 verified로 만든다. 이때 verified_weight에 R이 들어가지 않아야 한다."
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-04",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 479,
+        "description": "verified 처리가 여러 트랜잭션으로 나뉘어 있다: INTEGRATION_PASSED 커밋(480) → Verification 행 커밋(481-497) → 요구사항 동기화(498) → refresh_readiness(499-500). 중간에 프로세스가 죽으면 재시작 후 작업은 VERIFIED인데 증거 행이 없거나, 요구사항 상태가 오래된 값으로 남거나, 후속 작업이 PENDING에 머문다. run_project는 refresh_readiness를 시작할 때 호출하지 않으므로(_next_ready만 봄) 재시작 후 실행이 그대로 멈추고 run은 'blocked'로 끝난다. AC-04.2(커밋된 상태 복원)는 만족하지만 커밋된 상태 자체가 불일치할 수 있다.",
+        "evidence": "runner.py:480 _move(별도 트랜잭션), 481 sf.begin(), 503 sf.begin(), 499 sf.begin(); run_project(130-136)에는 시작 시 refresh_readiness 없음",
+        "suggested_test": "_mark_verified에서 INTEGRATION_PASSED 커밋 직후 예외를 주입한다. 엔진을 다시 열고 run_project를 실행했을 때 후속 작업이 실행되고 진행률이 일관되는지 확인한다."
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-04",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 122,
+        "description": "AC-04.3(불법 전이는 저장 전에 거절)은 '모든 경로가 transition()을 거친다'는 관례로만 지켜진다. ORM이나 raw SQL로 status를 직접 바꾸면(예: pending→verified) CHECK 제약(값 집합) 외에는 막는 것이 없다. 테스트 자체도 Task.status를 직접 대입한다(test_persistence.py:167). ADR-0007은 핵심 불변식을 DB/저장 계층에서도 강제한다고 하지만 상태 전이는 그 표에 없다. 지금 코드 경로에서는 위반을 찾지 못했으므로 AC 위반으로 판단하지는 않는다. 다만 저장 계층의 방어(ORM @validates 또는 before_flush 훅으로 이전 상태와 새 상태를 TRANSITIONS로 확인, 또는 트리거)가 없다.",
+        "evidence": "schema.py:114 CheckConstraint는 값 집합만 검사; tests/integration/test_persistence.py:167 s.get_one(Task, ...).status = \"running\"",
+        "suggested_test": "세션에서 Task.status를 'pending'→'verified'로 직접 대입하고 flush한다. 거절되는지 확인한다."
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/domain/plan.py",
+        "line": 76,
+        "description": "TaskSpec.depends_on이나 requirement_ids에 중복 항목이 있으면(예: depends_on=['A','A']) validate_plan은 통과한다. 그 뒤 TaskDependency/TaskRequirement 복합 PK 충돌로 sqlalchemy IntegrityError가 난다(planning.py:118-125). 계획 거절 자체는 되지만 PlanValidationError가 아닌 DB 오류로 나와서 원인이 드러나지 않는다.",
+        "evidence": "plan.py:76-84는 집합 비교만 하고 중복을 검사하지 않음",
+        "suggested_test": "depends_on=['A','A']인 계획이 PlanValidationError로 거절되는지 확인"
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 138,
+        "description": "_next_ready와 refresh_readiness(planning.py:135)는 baseline_id로 거르지 않는다. 새 기준선을 승인한 뒤에도 superseded 기준선의 작업이 계속 READY로 바뀌고 실행된다. 또 Task의 UniqueConstraint(project_id, key)(schema.py:113) 때문에 새 기준선에서 같은 작업 키를 다시 쓸 수 없다. AF-02/AF-03 범위 경계의 설계 문제다.",
+        "evidence": "runner.py:141-143 where(Task.project_id == project_id, Task.status == 'ready'); schema.py:113",
+        "suggested_test": "v1에 작업을 만들고 v2를 승인한 뒤 run_project가 v1 작업을 실행하지 않는지, v2에서 같은 키로 create_tasks가 되는지 확인"
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "violates_acceptance_criteria": false,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 310,
+        "description": "충돌 후 재시작하면 Attempt가 'intent'/'running'으로 남고 Task는 RUNNING 등 중간 상태로 남는다. _next_ready는 READY만 고르므로 그 작업은 다시 실행되지 않는다. 다시 실행하려 해도 부분 고유 인덱스(ux_one_active_attempt_per_task_role) 때문에 IntegrityError가 난다. docstring에 M1 한계(lease 만료 처리 없음)로 적혀 있고 AF-10 범위다.",
+        "evidence": "runner.py:12 'lease 만료 처리 없음'; schema.py:163-169",
+        "suggested_test": null
+      }
+    ]
+  }
+}

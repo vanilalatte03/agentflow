@@ -15,17 +15,21 @@ from agentflow.orchestration.planning import (
 )
 from agentflow.persistence.schema import Requirement, Task, Verification
 from agentflow.reporting.progress import NoApprovedBaselineError, compute_progress
-from conftest import requirement_specs, seed
+from conftest import drive_to_verified, requirement_specs, seed
 
 
 def _verify(s: Session, req: Requirement, task_id: int, *, fake: bool) -> None:
+    """작업을 합법 경로로 VERIFIED까지 보내고, 그 SHA에 대한 증거 행을 남긴다."""
+    task = s.get_one(Task, task_id)
+    if task.status != "verified":
+        drive_to_verified(s, task_id)
     req.status = "verified"
     s.add(
         Verification(
             task_id=task_id,
             requirement_id=req.id,
             baseline_id=req.baseline_id,
-            commit_sha="sha",
+            commit_sha=task.verified_sha or "",
             check_type="task_verified",
             status="passed",
             is_fake=fake,
@@ -79,7 +83,7 @@ def test_task_rate_is_separate_from_requirement_progress(sf: sessionmaker[Sessio
     tasks = [TaskSpec("T-1", "a", ["R-01"]), TaskSpec("T-2", "b", ["R-01"])]
     seeded = seed(sf, tasks=tasks, reqs=requirement_specs(2))
     with sf.begin() as s:
-        s.get_one(Task, seeded.task_ids["T-1"]).status = "verified"
+        drive_to_verified(s, seeded.task_ids["T-1"])
         p = compute_progress(s, seeded.project_id)
     assert (p.tasks_verified, p.tasks_total) == (1, 2)
     assert p.verified_weight == 0  # 작업 하나가 끝나도 요구사항은 아직 검증 전
