@@ -91,6 +91,7 @@ async def test_argv_contract_and_prompt_via_stdin(
     assert argv[argv.index("--tools") + 1] == "Read,Glob,Grep"
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert "--no-session-persistence" in argv
+    assert "reviewer_a" in argv[argv.index("--append-system-prompt") + 1]
     assert json.loads(argv[argv.index("--json-schema") + 1])["title"] == "ReviewOutput"
 
 

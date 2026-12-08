@@ -457,6 +457,9 @@ class TaskRunner:
             a.exit_code = result.exit_code
             a.error = result.error
             a.is_fake = result.is_fake
+            a.usage_json = json.dumps(result.usage, ensure_ascii=False) if result.usage else None
+            a.model = result.model
+            a.log_path = result.log_path
             s.add(
                 Event(
                     run_id=run_id,
@@ -615,13 +618,18 @@ class TaskRunner:
             refresh_readiness(s, task.project_id)
 
     # -------------------------------------------------------------- prompts
-    @staticmethod
-    def _implementer_prompt(ctx: _TaskContext, feedback: Sequence[Finding]) -> str:
+    def _implementer_prompt(self, ctx: _TaskContext, feedback: Sequence[Finding]) -> str:
         body: dict[str, Any] = {
-            "instruction": "아래 작업을 구현하고 단위 테스트를 추가하라. "
-            "결과는 출력 스키마를 따르라.",
+            "instruction": (
+                "현재 디렉터리가 이 작업의 작업 공간이다. 아래 요구사항을 구현하고 단위 테스트를 "
+                "추가하라. allowed_paths 밖의 파일은 바꾸지 마라 (바꾸면 그 결과는 실패 처리된다). "
+                "git commit은 하지 마라. 오케스트레이터가 변경을 커밋하고 검증한다. "
+                "review_feedback가 있으면 그 결함을 먼저 고쳐라. "
+                "마지막 응답은 출력 스키마를 따르라 (task_id, summary, changed_files)."
+            ),
             "task": {"id": ctx.key, "title": ctx.title},
             "requirements": ctx.requirements,
+            "allowed_paths": self._config.allowed_paths,
             "review_feedback": [f.model_dump(mode="json") for f in feedback],
         }
         return json.dumps(body, ensure_ascii=False, indent=2)
@@ -629,8 +637,14 @@ class TaskRunner:
     @staticmethod
     def _reviewer_prompt(ctx: _TaskContext, sha: str) -> str:
         body: dict[str, Any] = {
-            "instruction": "아래 스냅샷을 독립적으로 리뷰하라. 코드를 수정하지 말라. "
-            "결과는 출력 스키마를 따르고 commit_sha에 검토한 SHA를 그대로 적어라.",
+            "instruction": (
+                "현재 디렉터리는 commit_sha 스냅샷의 읽기 전용 복사본이다. 아래 요구사항 기준으로 "
+                "독립적으로 리뷰하라. 다른 리뷰어의 의견은 받지 않는다. 파일을 수정하지 마라. "
+                "blocker/high는 요구사항을 통과시키면 안 되는 결함에만 쓴다. "
+                "수용 기준 위반은 violates_acceptance_criteria=true로 표시하라. "
+                "결과는 출력 스키마를 따르라. role은 시스템이 알려준 역할 값, "
+                "task_id와 commit_sha는 아래 값을 그대로 적어라."
+            ),
             "task": {"id": ctx.key, "title": ctx.title},
             "requirements": ctx.requirements,
             "commit_sha": sha,

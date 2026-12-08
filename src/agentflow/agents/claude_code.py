@@ -42,16 +42,36 @@ _BLOCKED_HINTS = re.compile(
 class RolePolicy:
     tools: str
     permission_mode: str
+    charter: str
+    """역할 지시. 작업 입력(stdin)과 분리해 시스템 프롬프트로 붙인다.
+    두 리뷰어는 같은 작업 입력을 받고 역할 지시만 다르다 (PRD §3.2)."""
 
 
 DEFAULT_POLICIES: dict[AgentRole, RolePolicy] = {
     # 구현: 파일 읽기와 편집만. Bash는 주지 않는다.
     # (모델이 만든 명령을 그대로 실행하지 않음, PRD §10)
-    AgentRole.IMPLEMENTER: RolePolicy("Read,Edit,Write,Glob,Grep", "acceptEdits"),
+    AgentRole.IMPLEMENTER: RolePolicy(
+        "Read,Edit,Write,Glob,Grep",
+        "acceptEdits",
+        "AgentFlow 역할: implementer. 작업 공간에서 요구사항을 구현하고 단위 테스트를 추가한다. "
+        "자신의 변경을 최종 승인하지 않는다.",
+    ),
     # 리뷰: 읽기 전용 도구와 plan 모드.
-    AgentRole.REVIEWER_A: RolePolicy("Read,Glob,Grep", "plan"),
-    AgentRole.REVIEWER_B: RolePolicy("Read,Glob,Grep", "plan"),
-    AgentRole.PLANNER: RolePolicy("Read,Glob,Grep", "plan"),
+    AgentRole.REVIEWER_A: RolePolicy(
+        "Read,Glob,Grep",
+        "plan",
+        "AgentFlow 역할: reviewer_a (출력 role 값). 코드 정확성, 설계, 예외 처리, 동시성, "
+        "보안을 검토한다. 실제로 잘못 동작하는 경로를 찾는 데 집중한다. 코드를 수정하지 않는다.",
+    ),
+    AgentRole.REVIEWER_B: RolePolicy(
+        "Read,Glob,Grep",
+        "plan",
+        "AgentFlow 역할: reviewer_b (출력 role 값). 수용 기준 하나하나가 코드와 테스트로 실제 "
+        "충족되는지, 테스트 품질, 반례, 누락된 수용 기준을 검토한다. 코드를 수정하지 않는다.",
+    ),
+    AgentRole.PLANNER: RolePolicy(
+        "Read,Glob,Grep", "plan", "AgentFlow 역할: planner. 요구사항을 작업으로 나눈다."
+    ),
 }
 
 
@@ -74,6 +94,7 @@ class ClaudeCodeAdapter:
             "--no-session-persistence",
             "--tools", policy.tools,
             "--permission-mode", policy.permission_mode,
+            "--append-system-prompt", policy.charter,
         ]  # fmt: skip
         if request.model:
             argv += ["--model", request.model]

@@ -183,6 +183,10 @@ class Attempt(Base):
     ended_at: Mapped[datetime | None] = mapped_column(default=None)
     exit_code: Mapped[int | None] = mapped_column(default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    usage_json: Mapped[str | None] = mapped_column(Text, default=None)
+    """공급자가 준 사용량. 없으면 NULL(= unknown). 비용은 정가 환산 추정치다 (PRD §10)."""
+    model: Mapped[str | None] = mapped_column(default=None)
+    log_path: Mapped[str | None] = mapped_column(Text, default=None)
 
 
 class Review(Base):
