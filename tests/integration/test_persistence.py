@@ -13,11 +13,11 @@ from agentflow.orchestration.planning import (
     BaselineImmutableError,
     approve_baseline,
     create_baseline,
-    create_project,
     update_requirement_description,
 )
 from agentflow.persistence.db import init_db, make_engine, make_session_factory
 from agentflow.persistence.schema import Attempt, Baseline, Requirement, Run, Task
+from agentflow.testing.factories import create_project_unchecked
 from conftest import requirement_specs, seed
 
 
@@ -41,11 +41,15 @@ def test_requirement_fields_roundtrip(sf: sessionmaker[Session]) -> None:
 
     spec = RequirementSpec("AF-03", "작업 계획", ["AC-03.1", "AC-03.2"], ["AF-02"], weight=2)
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
-        b = create_baseline(s, p.id, "src", [spec])
+        p = create_project_unchecked(s, "p", "/r")
+        b = create_baseline(s, p.id, "src", [RequirementSpec("AF-02", "기준선"), spec])
         bid = b.id
     with sf() as s:
-        r = s.scalars(select(Requirement).where(Requirement.baseline_id == bid)).one()
+        r = s.scalars(
+            select(Requirement).where(
+                Requirement.baseline_id == bid, Requirement.external_id == "AF-03"
+            )
+        ).one()
         assert (r.external_id, r.description, r.weight) == ("AF-03", "작업 계획", 2)
         assert r.acceptance_criteria_json == '["AC-03.1", "AC-03.2"]'
         assert r.depends_on_json == '["AF-02"]'
@@ -65,7 +69,7 @@ def test_service_rejects_change_after_approval(sf: sessionmaker[Session]) -> Non
 
 def test_draft_can_be_edited(sf: sessionmaker[Session]) -> None:
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b = create_baseline(s, p.id, "src", requirement_specs(1))
         rid = s.scalars(select(Requirement.id).where(Requirement.baseline_id == b.id)).one()
         update_requirement_description(s, rid, "수정됨")
@@ -104,7 +108,7 @@ def test_requirement_status_can_still_change_after_approval(sf: sessionmaker[Ses
 def test_one_approved_baseline_per_project(sf: sessionmaker[Session]) -> None:
     """AC-02.4: 승인 함수는 이전 기준선을 superseded로 바꾸고, DB도 둘째 approved를 거절한다."""
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b1 = create_baseline(s, p.id, "v1", requirement_specs(1))
         approve_baseline(s, b1.id)
         b2 = create_baseline(s, p.id, "v2", requirement_specs(2))
@@ -123,7 +127,7 @@ def test_source_hash_recorded(sf: sessionmaker[Session]) -> None:
     import hashlib
 
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b = create_baseline(s, p.id, "원본 문서", requirement_specs(1))
         assert b.source_hash == hashlib.sha256("원본 문서".encode()).hexdigest()
 

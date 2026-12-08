@@ -1,0 +1,108 @@
+{
+  "_meta": {
+    "commit_sha": "091e31bdf1705e55cc21519f19599411917c9743",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 17,
+    "duration_ms": 138673,
+    "estimated_list_cost_usd": 0.8605742,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "091e31bdf1705e55cc21519f19599411917c9743",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 781,
+        "description": "invalidate_task는 RUNNING~INTEGRATING 상태인 후속 작업을 바로 pending으로 돌리지 않습니다. 실행 루프가 나중에 다시 확인해 주리라고 기대하는 구조입니다. 이 확인은 통합 직전(259행), _retry_or_block(375행), _mark_verified(617행)에만 있습니다. 무효화 뒤 실행 중이던 후속 작업이 ENVIRONMENT_ERROR나 구현 에이전트 BLOCKED 응답(_block, 395~399행)으로 끝나면 BLOCKED에 머물고 pending이 되지 않습니다. 프로세스가 죽어 RUNNING에 남은 작업도 lease 회수가 없으므로(모듈 docstring의 M1 한계) pending으로 돌아가지 않습니다. AC-03.4 문구는 '직접 또는 간접으로 의존하는 모든 후속 작업을 pending으로'입니다. 진행률 분자에는 영향이 없고 UNBLOCK 때 refresh_readiness가 다시 확인하므로 실제 피해는 작습니다.",
+        "evidence": "runner.py:781 주석 '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다'. _block()은 선행 작업 상태를 보지 않고 ENVIRONMENT_ERROR→BLOCKED로 전이합니다.",
+        "suggested_test": "T-2가 RUNNING인 동안 T-1을 invalidate_task로 무효화합니다. 그다음 구현 어댑터가 BLOCKED를 돌려주게 하면, T-2의 최종 상태가 pending이 아니라 blocked인지 확인합니다. 수정 방향은 _block에서 선행 작업이 verified가 아니면 DEPENDENCY_INVALIDATED를 우선 적용하는 것입니다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 249,
+        "description": "저장 계층의 불변 트리거는 OLD.baseline_id의 상태만 검사합니다. draft 기준선에 속한 요구사항의 baseline_id를 승인된 기준선 ID로 UPDATE하면 트리거를 통과합니다. 그러면 승인된 기준선에 요구사항이 추가되고 진행률 분모가 바뀝니다. schema docstring 6행은 '수정·삭제·추가 불가'를 DB가 마지막 방어선으로 지킨다고 주장하는데, 이 경로가 열려 있습니다. 서비스 코드에는 이런 경로가 없어 raw SQL/ORM 우회에만 해당합니다. baselines 테이블에도 INSERT 트리거가 없습니다. 그래서 status='approved'인 기준선을 승인 절차 없이 직접 삽입할 수 있습니다.",
+        "evidence": "trg_requirements_immutable_update WHEN (SELECT status FROM baselines WHERE id = OLD.baseline_id) != 'draft' — NEW.baseline_id 검사가 없습니다.",
+        "suggested_test": "draft 기준선의 요구사항 행에 대해 UPDATE requirements SET baseline_id=<approved_id>를 실행하면 IntegrityError(baseline_immutable)가 나야 합니다. 조건에 NEW.baseline_id의 상태도 OR로 추가합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 163,
+        "description": "export()는 `git archive`로 스냅샷을 풉니다. git archive는 아카이브하는 트리 안 .gitattributes의 export-ignore/export-subst를 따릅니다. 구현 에이전트가 .gitattributes에 `tests/** export-ignore`를 커밋하면 리뷰와 품질 검사가 해당 파일이 빠진 복사본에서 돌아갑니다. 그 결과 게이트가 통과할 수 있습니다. 기본 allowed_paths가 ['**']라 .gitattributes 변경도 허용됩니다. docstring의 '검사 대상이 정확히 그 SHA라는 보장'과 맞지 않습니다. 또 같은 SHA의 export 디렉터리를 재사용합니다(159행). 리뷰어 에이전트나 이전 검사가 남긴 쓰기가 다음 검사에 섞일 수 있습니다.",
+        "evidence": "repo.py:162-173 `git archive --format=tar <sha>` (attributes 무시 옵션 없음). repo.py:159-160은 dest가 있으면 그대로 반환합니다.",
+        "suggested_test": "스냅샷에 `.gitattributes`(`tests/** export-ignore`)를 넣고 export한 뒤 tests/ 디렉터리가 존재하는지 단언합니다. 수정은 `git -c core.attributesFile=/dev/null`만으로는 부족하므로 read-tree/checkout-index 또는 `git worktree add --detach` 방식을 검토합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 259,
+        "description": "통합 전 선행 작업 확인(259행)과 _mark_verified 안의 재확인(617행) 사이에 integrator.integrate()가 실행됩니다. 그 사이 선행 작업이 무효화되면 작업은 PENDING으로 돌아갑니다. 그러나 통합 마커와 실제 통합(M2 이후 실제 병합)은 이미 반영된 상태로 남습니다. MarkerOnlyIntegrator에서는 피해가 없습니다. 실제 Git 통합기에서는 검증되지 않은 코드가 통합 브랜치에 들어갑니다. 추적표 K3와 관련된 잔여 틈입니다.",
+        "evidence": "runner.py:259-273 순서: _dependencies_still_verified → _integrate(외부 부작용) → _mark_verified(재확인 후 PENDING 가능)",
+        "suggested_test": "integrate() 안에서 선행 작업을 무효화하는 integrator를 주입합니다. 작업이 PENDING이 되었을 때 통합 결과(마커/브랜치)가 남는지, 아니면 되돌려지는지를 단언합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 34,
+        "description": "ALWAYS_FORBIDDEN의 '**/*.pem', '**/id_rsa*'는 fnmatch에서 '/'를 하나 이상 요구합니다. 그래서 저장소 최상위의 'server.pem', 'id_rsa' 변경은 막히지 않습니다. '.env'는 별도 항목이 있지만 pem/id_rsa에는 최상위용 항목이 없습니다. 또 snapshot은 `git add -A`를 써서 .gitignore된 파일 변경을 감지하지 못합니다. 이 경우 스냅샷에는 들어가지 않지만 worktree에는 남습니다.",
+        "evidence": "fnmatch.fnmatch('server.pem', '**/*.pem') == False",
+        "suggested_test": "disallowed_paths(['server.pem','id_rsa'], ['**'])가 두 경로를 모두 돌려주는지 확인합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 138,
+        "description": "`git worktree add`는 core.hooksPath 무력화 없이 대상 저장소에서 실행됩니다. 그래서 대상 저장소의 post-checkout hook이 실행됩니다. 에이전트는 worktree 밖(공통 .git/hooks)에도 쓸 수 있습니다. 한 작업의 에이전트가 심은 hook이 다음 작업 worktree 생성 때 오케스트레이터 권한으로 실행될 수 있습니다. 스냅샷 커밋에만 _COMMIT_CONFIG를 적용한 것과 일관되지 않습니다. 또 worktree add와 meta.write_text 사이에 프로세스가 죽으면 이후 prepare가 항상 GitError(기준 SHA 기록 없음)로 차단됩니다.",
+        "evidence": "repo.py:138 run_git(['worktree','add',...]) — '-c core.hooksPath=/dev/null' 없음. repo.py:128-131 meta 부재 시 GitError",
+        "suggested_test": "대상 저장소에 post-checkout hook(파일 생성)을 두고 prepare() 후 그 파일이 생기지 않는지 확인합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/api/app.py",
+        "line": 113,
+        "description": "source_hash는 클라이언트가 보낸 source_text로 계산합니다. 프로젝트에 등록된 requirements_path 파일 내용과 대조하지 않습니다. AC-02.3의 '원본 문서 해시'가 실제 문서와 일치한다는 보장이 없습니다. 요구사항 depends_on도 기준선 안의 ID인지, 순환이 없는지 검증하지 않습니다. 해석에 따라 범위 밖일 수 있어 확신은 낮습니다.",
+        "evidence": "planning.py:51 hashlib.sha256(source_text.encode())",
+        "suggested_test": "등록된 문서와 다른 source_text로 기준선을 생성할 때의 동작(거절 또는 경고)을 명시하는 테스트를 추가합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-04",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 314,
+        "description": "상태 전이 트리거는 after_create DDL로만 설치됩니다. 기존 DB 파일에서 init_db(create_all)를 다시 실행하면 테이블이 이미 있어 트리거가 갱신되지 않습니다. TRANSITIONS가 바뀌면(이번 v2처럼 전이 추가) 기존 DB의 트리거가 새 전이를 거절하거나 표와 어긋납니다. 마이그레이션 경로가 없습니다.",
+        "evidence": "event.listen(Task.__table__, 'after_create', DDL(...))",
+        "suggested_test": "구버전 트리거로 만든 DB를 열고 새 전이(예: BLOCKED→PENDING)를 적용할 때 실패하는지 확인합니다. 그리고 시작 시 트리거 재생성이나 스키마 버전 확인을 추가합니다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

@@ -96,11 +96,18 @@ def test_snapshot_commits_without_running_repo_hooks(repo: Path, manager: Worktr
 
 def test_hook_marker_works_when_hooks_run(repo: Path) -> None:
     """음성 검증: hook 표시 장치 자체가 동작하는지 (일반 커밋에서는 hook이 실행된다)."""
+    import subprocess
+
+    from agentflow.git.repo import GIT
+
     (repo / "x.txt").write_text("x")
     run_git(["add", "x.txt"], repo)
-    run_git(["-c", "user.name=u", "-c", "user.email=u@x", "-c", "commit.gpgsign=false",
-             "commit", "-q", "-m", "x"], repo)  # fmt: skip
-    assert hook_marker(repo).exists()
+    # run_git은 항상 hook을 끄므로, 사용자가 하듯 git을 직접 부른다
+    subprocess.run(  # noqa: S603
+        [GIT, "-c", "user.name=u", "-c", "user.email=u@x", "-c", "commit.gpgsign=false",
+         "commit", "-q", "-m", "x"], cwd=repo, check=True,
+    )  # fmt: skip
+    assert hook_marker(repo).read_text().split() == ["pre-commit", "post-commit"]
 
 
 @pytest.mark.parametrize(
@@ -310,4 +317,8 @@ def test_export_matches_snapshot_exactly(repo: Path, manager: WorktreeManager) -
     exported = manager.export(snap.sha)
     assert (exported / "textkit" / "slug.py").read_text() == "X = 1\n"
     assert not (exported / ".git").exists()
-    assert manager.export(snap.sha) == exported  # 같은 SHA는 재사용
+    again = manager.export(snap.sha)  # 같은 SHA라도 매번 새 복사본 (오염 방지)
+    assert again != exported
+    from agentflow.git.repo import tree_hash
+
+    assert tree_hash(again) == tree_hash(exported)

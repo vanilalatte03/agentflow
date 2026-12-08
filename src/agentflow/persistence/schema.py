@@ -266,6 +266,18 @@ _TRIGGERS = [
     BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
     """,
     """
+    CREATE TRIGGER trg_requirements_no_move
+    BEFORE UPDATE OF baseline_id ON requirements
+    WHEN NEW.baseline_id != OLD.baseline_id
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+    """
+    CREATE TRIGGER trg_baseline_insert_draft
+    BEFORE INSERT ON baselines
+    WHEN NEW.status != 'draft'
+    BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
+    """,
+    """
     CREATE TRIGGER trg_baseline_status_transition
     BEFORE UPDATE OF status ON baselines
     WHEN NEW.status != OLD.status AND NOT (

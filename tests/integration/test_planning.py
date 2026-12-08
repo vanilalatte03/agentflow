@@ -11,12 +11,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from agentflow.domain.plan import CycleError, TaskSpec
 from agentflow.orchestration.planning import (
     create_baseline,
-    create_project,
     create_tasks,
     refresh_readiness,
 )
 from agentflow.orchestration.runner import invalidate_task
 from agentflow.persistence.schema import Event, Task
+from agentflow.testing.factories import create_project_unchecked
 from conftest import drive_to_verified, requirement_specs, seed
 
 CHAIN = [
@@ -32,7 +32,7 @@ def statuses(sf: sessionmaker[Session]) -> dict[str, str]:
 
 def test_tasks_require_approved_baseline(sf: sessionmaker[Session]) -> None:
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b = create_baseline(s, p.id, "src", requirement_specs(1))
         with pytest.raises(ValueError, match="승인되지 않은"):
             create_tasks(s, b.id, [TaskSpec("T-1", "a", ["R-01"])])

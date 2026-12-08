@@ -108,14 +108,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            verify_dir = self._export(sha)\n",
-        "            verify_dir = wt.path if wt else None\n",
+        "                check_dir = self._export(sha)  # 검사는 리뷰와 별개의 새 복사본에서\n",
+        "                check_dir = wt.path if wt else None\n",
         "작업 worktree에서 검사",
     ),
     (
         "src/agentflow/git/repo.py",
-        '    "-c", "core.hooksPath=/dev/null",\n',
-        "",
+        '[GIT, "-c", "core.hooksPath=/dev/null", *args]',
+        "[GIT, *args]",
         "저장소 hook 실행 허용",
     ),
     (
@@ -148,6 +148,38 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            if not dependencies_verified(s, ctx.task_id):\n",
         "            if False:\n",
         "기록 직전 선행 재확인 제거",
+    ),
+    # v2 리뷰 2회차 수정 사항
+    (
+        RUNNER,
+        "            if not dependencies_verified(s, task_id):\n                apply_event(\n",
+        "            if False:\n                apply_event(\n",
+        "차단 시 선행 상실 무시",
+    ),
+    ("src/agentflow/git/repo.py", '"**/.gitattributes", ', "", "속성 파일 변경 허용"),
+    (
+        RUNNER,
+        "            if review_dir is not None and tree_hash(review_dir) != before_hash:",
+        "            if False:",
+        "리뷰 중 복사본 변경 무시",
+    ),
+    (
+        RUNNER,
+        "            if user_before is not None and self._user_repo_state() != user_before:",
+        "            if False:",
+        "사용자 저장소 변경 무시",
+    ),
+    (
+        "src/agentflow/persistence/db.py",
+        "    if has_tables and current != expected:",
+        "    if False:",
+        "스키마 지문 검사 제거",
+    ),
+    (
+        SCHEMA,
+        "    WHEN NEW.baseline_id != OLD.baseline_id\n",
+        "    WHEN 0\n",
+        "요구사항 기준선 이동 허용",
     ),
 ]
 

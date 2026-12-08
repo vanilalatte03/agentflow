@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -59,7 +60,8 @@ class RequirementIn(BaseModel):
 
 
 class BaselineIn(BaseModel):
-    source_text: str
+    source_text: str | None = None
+    """생략하면 등록된 요구사항 문서의 내용을 원본으로 쓴다. 주면 그 문서와 같아야 한다."""
     requirements: list[RequirementIn] = Field(min_length=1)
 
 
@@ -79,6 +81,25 @@ def _project_out(p: Project) -> ProjectOut:
         requirements_path=p.requirements_path,
         integration_branch=p.integration_branch,
     )
+
+
+def _source_text(project: Project, given: str | None) -> str:
+    """AC-02.3: source_hash는 등록된 요구사항 문서의 실제 내용으로 계산한다 (v2 리뷰 2회차 지적)."""
+    if project.requirements_path is None:
+        if given is None:
+            raise _error(
+                400, "source_required", "요구사항 문서가 등록되지 않아 source_text가 필요함"
+            )
+        return given
+    try:
+        actual = Path(project.requirements_path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise _error(
+            409, "requirements_unreadable", f"요구사항 문서를 읽을 수 없음: {exc}"
+        ) from exc
+    if given is not None and given != actual:
+        raise _error(400, "source_mismatch", "source_text가 등록된 요구사항 문서와 다름")
+    return actual
 
 
 def create_app(sf: sessionmaker[Session]) -> FastAPI:
@@ -106,11 +127,15 @@ def create_app(sf: sessionmaker[Session]) -> FastAPI:
     @app.post("/projects/{project_id}/baselines", status_code=201)
     def post_baseline(project_id: int, body: BaselineIn) -> dict[str, Any]:
         with sf.begin() as s:
-            if s.get(Project, project_id) is None:
+            project = s.get(Project, project_id)
+            if project is None:
                 raise _error(404, "not_found", f"project {project_id} 없음")
+            source = _source_text(project, body.source_text)
             specs = [RequirementSpec(**r.model_dump()) for r in body.requirements]
             try:
-                b = create_baseline(s, project_id, body.source_text, specs)
+                b = create_baseline(s, project_id, source, specs)
+            except ValueError as exc:
+                raise _error(400, "invalid_requirements", str(exc)) from exc
             except IntegrityError as exc:  # 동시 생성으로 버전이 겹친 경우, 중복 ID
                 raise _error(409, "conflict", "기준선 버전 또는 요구사항 ID 충돌") from exc
             return {

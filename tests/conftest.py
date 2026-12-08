@@ -24,13 +24,13 @@ from agentflow.domain.states import TaskEvent
 from agentflow.orchestration.planning import (
     approve_baseline,
     create_baseline,
-    create_project,
     create_tasks,
 )
 from agentflow.orchestration.runner import apply_event
 from agentflow.persistence.db import init_db, make_engine, make_session_factory
 from agentflow.persistence.schema import Task
 from agentflow.quality.checks import CheckSpec
+from agentflow.testing.factories import create_project_unchecked
 
 PY = sys.executable
 PASSING_CHECK = CheckSpec("pytest", [PY, "-c", "raise SystemExit(0)"], timeout_sec=30)
@@ -69,7 +69,7 @@ def seed(
     reqs = reqs or requirement_specs(1)
     tasks = tasks or [TaskSpec("T-001", "첫 작업", [reqs[0].external_id])]
     with sf.begin() as s:
-        project = create_project(s, "demo", repo_path)
+        project = create_project_unchecked(s, "demo", repo_path)
         baseline = create_baseline(s, project.id, "source", reqs)
         approve_baseline(s, baseline.id)
         created = create_tasks(s, baseline.id, tasks)

@@ -10,11 +10,11 @@ from agentflow.domain.plan import TaskSpec
 from agentflow.orchestration.planning import (
     approve_baseline,
     create_baseline,
-    create_project,
     create_tasks,
 )
 from agentflow.persistence.schema import Requirement, Task, Verification
 from agentflow.reporting.progress import NoApprovedBaselineError, compute_progress
+from agentflow.testing.factories import create_project_unchecked
 from conftest import drive_to_verified, requirement_specs, seed
 
 
@@ -39,7 +39,7 @@ def _verify(s: Session, req: Requirement, task_id: int, *, fake: bool) -> None:
 
 def test_no_approved_baseline_raises(sf: sessionmaker[Session]) -> None:
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         create_baseline(s, p.id, "src", requirement_specs(1))
         with pytest.raises(NoApprovedBaselineError):
             compute_progress(s, p.id)
@@ -92,7 +92,7 @@ def test_task_rate_is_separate_from_requirement_progress(sf: sessionmaker[Sessio
 def test_baseline_versions_are_not_mixed(sf: sessionmaker[Session]) -> None:
     """AC-13.6: v1에서 얻은 검증은 v2 진행률에 섞이지 않는다."""
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b1 = create_baseline(s, p.id, "v1", requirement_specs(1))
         approve_baseline(s, b1.id)
         (t1,) = create_tasks(s, b1.id, [TaskSpec("T-1", "a", ["R-01"])])

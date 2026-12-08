@@ -101,7 +101,6 @@ def _baseline(client: TestClient, pid: int) -> dict[str, object]:
     res = client.post(
         f"/projects/{pid}/baselines",
         json={
-            "source_text": "원본",
             "requirements": [
                 {
                     "external_id": "S-01",

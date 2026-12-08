@@ -9,12 +9,11 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agentflow.domain.plan import RequirementSpec, TaskSpec, validate_plan
+from agentflow.domain.plan import RequirementSpec, TaskSpec, find_cycle, validate_plan
 from agentflow.domain.states import TaskEvent, TaskStatus, transition
 from agentflow.persistence.schema import (
     Baseline,
     Event,
-    Project,
     Requirement,
     Task,
     TaskDependency,
@@ -27,19 +26,22 @@ class BaselineImmutableError(Exception):
     """승인된 기준선을 바꾸려는 시도 (AC-02.2)."""
 
 
-def create_project(session: Session, name: str, repo_path: str) -> Project:
-    project = Project(name=name, repo_path=repo_path)
-    session.add(project)
-    session.flush()
-    return project
-
-
 def create_baseline(
     session: Session, project_id: int, source_text: str, requirements: Sequence[RequirementSpec]
 ) -> Baseline:
     """새 draft 기준선을 만든다. 버전은 프로젝트 안에서 1씩 증가한다 (AC-02.3)."""
     if not requirements:
         raise ValueError("요구사항이 없는 기준선은 만들 수 없음")
+    ids = [r.external_id for r in requirements]
+    if len(set(ids)) != len(ids):
+        raise ValueError("요구사항 ID 중복")
+    for spec in requirements:
+        unknown = set(spec.depends_on) - set(ids)
+        if unknown:
+            raise ValueError(f"{spec.external_id}: 기준선에 없는 의존 요구사항 {sorted(unknown)}")
+    cycle = find_cycle({r.external_id: list(r.depends_on) for r in requirements})
+    if cycle is not None:
+        raise ValueError("요구사항 의존성 순환: " + " -> ".join(cycle))
     last = session.scalars(
         select(Baseline.version)
         .where(Baseline.project_id == project_id)

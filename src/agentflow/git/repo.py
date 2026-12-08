@@ -11,12 +11,13 @@ worktree는 보안 경계가 아니다. 변경 추적을 위한 분리일 뿐이
 
 from __future__ import annotations
 
-import fnmatch
-import io
+import functools
+import hashlib
 import os
+import re
 import shutil
 import subprocess  # nosec B404  (git을 고정 인자 배열로만 실행)
-import tarfile
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,13 +26,19 @@ GIT = shutil.which("git") or "git"
 
 # 스냅샷 커밋에만 쓰는 설정. 사용자 전역 설정(서명, hook 등)에 영향받지 않게 한다.
 _COMMIT_CONFIG = [
-    "-c", "user.name=AgentFlow",
-    "-c", "user.email=agentflow@localhost",
-    "-c", "commit.gpgsign=false",
-    "-c", "core.hooksPath=/dev/null",
-]  # fmt: skip
+    "-c",
+    "user.name=AgentFlow",
+    "-c",
+    "user.email=agentflow@localhost",
+    "-c",
+    "commit.gpgsign=false",
+]  # fmt: skip  (hook 차단은 run_git이 모든 호출에 적용한다)
 
-ALWAYS_FORBIDDEN = [".git/**", ".env", ".env.*", "**/.env", "**/.env.*", "**/*.pem", "**/id_rsa*"]
+# 허용 경로와 무관하게 항상 바꿀 수 없는 경로. '**/'는 0개 이상의 디렉터리를 뜻한다.
+ALWAYS_FORBIDDEN = [
+    "**/.git/**", "**/.git", "**/.gitattributes", "**/.gitmodules",
+    "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+]  # fmt: skip
 
 
 class GitError(Exception):
@@ -43,9 +50,18 @@ class DirtyRepositoryError(GitError):
 
 
 def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
+    """AgentFlow의 모든 git 호출. 저장소 hook을 실행하지 않는다 (worktree add의 post-checkout 포함).
+
+    저장소 내용과 hook은 신뢰할 수 없는 입력이다 (v2 리뷰 2회차 지적).
+    """
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     proc = subprocess.run(  # noqa: S603  # nosec B603
-        [GIT, *args], cwd=cwd, capture_output=True, text=True, env=env, timeout=120
+        [GIT, "-c", "core.hooksPath=/dev/null", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=120,
     )
     if check and proc.returncode != 0:
         raise GitError(
@@ -73,10 +89,41 @@ def head_sha(repo: Path) -> str:
     return run_git(["rev-parse", "HEAD"], repo).strip()
 
 
+@functools.cache
+def _glob_regex(pattern: str) -> re.Pattern[str]:
+    """경로 glob을 정규식으로. '*'와 '?'는 '/'를 넘지 않고, '**'만 디렉터리를 넘는다.
+
+    fnmatch는 '*'가 '/'까지 매치해 'src/*'가 'src/a/b.py'도 허용한다 (v2 리뷰 2회차 지적).
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def glob_match(path: str, pattern: str) -> bool:
+    return _glob_regex(pattern).fullmatch(path) is not None
+
+
 def path_allowed(path: str, allowed: Sequence[str]) -> bool:
-    if any(fnmatch.fnmatch(path, pat) for pat in ALWAYS_FORBIDDEN):
+    if any(glob_match(path, pat) for pat in ALWAYS_FORBIDDEN):
         return False
-    return any(fnmatch.fnmatch(path, pat) for pat in allowed)
+    return any(glob_match(path, pat) for pat in allowed)
 
 
 def disallowed_paths(changed: Sequence[str], allowed: Sequence[str]) -> list[str]:
@@ -135,8 +182,14 @@ class WorktreeManager:
             )
         base = head_sha(self.repo)
         self.root.mkdir(parents=True, exist_ok=True)
-        run_git(["worktree", "add", "-q", "-b", branch, str(path), base], self.repo)
+        # 기준 SHA를 먼저 기록한다. worktree 생성 뒤에 기록하면 그 사이에 죽었을 때
+        # 이후 prepare가 '기준 SHA 기록 없음'으로 영구히 막힌다 (v2 리뷰 2회차 지적).
         meta.write_text(base)
+        try:
+            run_git(["worktree", "add", "-q", "-b", branch, str(path), base], self.repo)
+        except GitError:
+            meta.unlink(missing_ok=True)
+            raise
         return Worktree(path, branch, base)
 
     def snapshot(self, wt: Worktree, message: str) -> Snapshot:
@@ -149,35 +202,94 @@ class WorktreeManager:
         return Snapshot(sha=sha, changed_files=changed_paths(wt.path, wt.base_sha, sha))
 
     def export(self, sha: str) -> Path:
-        """스냅샷 SHA의 내용을 별도 디렉터리에 풀어 돌려준다 (읽기 전용 검증용 복사본).
+        """스냅샷 SHA의 blob을 그대로 새 디렉터리에 써서 돌려준다 (검증용 복사본).
 
-        검사와 리뷰는 이 복사본에서 실행한다. 작업 worktree에서 돌리면 검사 부산물
-        (__pycache__ 등)이 다음 스냅샷에 섞이고, 검사 대상이 정확히 그 SHA라는 보장도 없다.
-        같은 SHA는 한 번만 푼다 (내용이 같으므로).
+        - git archive를 쓰지 않는다. archive는 트리 안의 .gitattributes(export-ignore,
+          export-subst)를 따르므로, 에이전트가 속성 파일로 테스트를 빼거나 내용을 바꿀 수 있다
+          (v2 리뷰 2회차 지적). ls-tree와 cat-file로 객체를 그대로 쓴다.
+        - 부를 때마다 새 디렉터리를 만든다. 이전 리뷰나 검사가 남긴 쓰기가 섞이지 않게 한다.
+        - 저장소 밖을 가리키는 심볼릭 링크와 하위 모듈은 거절한다.
         """
-        dest = self.root / "exports" / sha
-        if dest.exists():
-            return dest
+        dest = self.root / "exports" / f"{sha[:12]}-{uuid.uuid4().hex[:8]}"
         try:
-            data = subprocess.run(  # noqa: S603  # nosec B603
-                [GIT, "archive", "--format=tar", sha],
+            listing = subprocess.run(  # noqa: S603  # nosec B603
+                [GIT, "ls-tree", "-r", "-z", "--full-tree", sha],
                 cwd=self.repo,
                 capture_output=True,
                 check=True,
                 timeout=120,
+            ).stdout.decode("utf-8", errors="surrogateescape")
+            entries: list[tuple[str, str, str]] = []
+            for item in filter(None, listing.split("\0")):
+                meta_part, rel = item.split("\t", 1)
+                mode, kind, oid = meta_part.split()
+                if kind != "blob":
+                    raise GitError(f"하위 모듈 등 blob이 아닌 항목은 지원하지 않음: {rel}")
+                entries.append((mode, oid, rel))
+            dest.mkdir(parents=True)
+            batch = "".join(f"{oid}\n" for _m, oid, _r in entries).encode()
+            raw = subprocess.run(  # noqa: S603  # nosec B603
+                [GIT, "cat-file", "--batch"],
+                cwd=self.repo,
+                input=batch,
+                capture_output=True,
+                check=True,
+                timeout=300,
             ).stdout
-            tmp = dest.with_name(f"{sha}.partial")
-            shutil.rmtree(tmp, ignore_errors=True)
-            tmp.mkdir(parents=True)
-            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-                tar.extractall(tmp, filter="data")  # 경로 탈출, 링크 공격 차단
-            tmp.rename(dest)  # 다 풀린 뒤에만 보이게 한다
-        except (subprocess.SubprocessError, OSError, tarfile.TarError) as exc:
+            pos = 0
+            for mode, oid, rel in entries:
+                header_end = raw.index(b"\n", pos)
+                size = int(raw[pos:header_end].split()[2])
+                body = raw[header_end + 1 : header_end + 1 + size]
+                pos = header_end + 1 + size + 1
+                _write_entry(dest, rel, mode, body, oid)
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
             raise GitError(f"스냅샷 {sha[:12]} 내보내기 실패: {exc}") from exc
         return dest
+
+    def user_repo_state(self) -> tuple[str, str]:
+        """사용자 저장소의 (HEAD, 상태). 구현 에이전트 호출 전후 비교에 쓴다."""
+        return head_sha(self.repo), run_git(
+            ["status", "--porcelain", "--untracked-files=all"], self.repo
+        )
 
     def remove(self, wt: Worktree) -> None:
         """AgentFlow가 만든 worktree만 지운다. 사용자 작업 트리는 건드리지 않는다."""
         if self.root not in wt.path.resolve().parents:
             raise GitError("AgentFlow 작업 공간 밖의 경로는 지우지 않음")
         run_git(["worktree", "remove", "--force", str(wt.path)], self.repo)
+
+
+def _write_entry(dest: Path, rel: str, mode: str, body: bytes, oid: str) -> None:
+    target = (dest / rel).resolve()
+    if not target.is_relative_to(dest.resolve()):
+        raise GitError(f"작업 공간 밖을 가리키는 경로: {rel}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mode == "120000":  # 심볼릭 링크: 목적지가 복사본 안일 때만 만든다
+        link = body.decode("utf-8", errors="strict")
+        if os.path.isabs(link) or not (target.parent / link).resolve().is_relative_to(
+            dest.resolve()
+        ):
+            raise GitError(f"복사본 밖을 가리키는 심볼릭 링크: {rel} -> {link}")
+        target.symlink_to(link)
+        return
+    target.write_bytes(body)
+    if mode == "100755":
+        target.chmod(0o755)
+    algo = hashlib.sha256 if len(oid) == 64 else hashlib.sha1  # SHA-256 형식 저장소도 지원
+    if algo(b"blob %d\0" % len(body) + body, usedforsecurity=False).hexdigest() != oid:
+        raise GitError(f"객체 내용 불일치: {rel}")
+
+
+def tree_hash(root: Path) -> str:
+    """디렉터리 내용의 해시. 리뷰 전후 복사본 변경 감지에 쓴다 (AC-07.4 일부)."""
+    h = hashlib.sha256()
+    for p in sorted(root.rglob("*")):
+        rel = str(p.relative_to(root)).encode()
+        if p.is_symlink():
+            h.update(b"L" + rel + os.readlink(p).encode())
+        elif p.is_file():
+            h.update(b"F" + rel + hashlib.sha256(p.read_bytes()).digest())
+        elif p.is_dir():
+            h.update(b"D" + rel)
+    return h.hexdigest()

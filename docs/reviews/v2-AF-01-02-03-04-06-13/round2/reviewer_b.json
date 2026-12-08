@@ -1,0 +1,68 @@
+{
+  "_meta": {
+    "commit_sha": "091e31bdf1705e55cc21519f19599411917c9743",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 18,
+    "duration_ms": 66396,
+    "estimated_list_cost_usd": 0.7850938000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "091e31bdf1705e55cc21519f19599411917c9743",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 781,
+        "description": "AC-03.4(v2)는 '직접·간접으로 의존하는 모든 후속 작업을 pending으로' 되돌리라고 요구한다. 그런데 invalidate_task는 RUNNING/REVIEWING/VALIDATING/INTEGRATING 상태인 후속 작업을 그 자리에서 바꾸지 않고 실행 루프에 맡긴다. 실행 루프는 통합 직전(runner.py:259), 재시도 직전(:375), 기록 직전(:617)에 선행 작업을 다시 확인하므로 verified로 가는 경로는 막힌다. 하지만 무효화 이후 그 작업이 ENVIRONMENT_ERROR(:232, :246)나 구현 에이전트 BLOCKED(:211)로 끝나면 pending이 아니라 BLOCKED로 남는다. 진행률 분자에는 영향이 없다. blocked는 분자에서 빠지고, unblock_task가 refresh_readiness로 결국 pending으로 보낸다. 그래서 AC의 핵심 의도는 지켜진다고 보지만, 문구 그대로는 아니다. 설계 의도는 docstring(:761-763)에 적혀 있다. AC 위반으로 볼지는 확신이 없어 medium으로 둔다.",
+        "evidence": "runner.py:775-781: RETRY_WAIT와 BLOCKED만 DEPENDENCY_INVALIDATED로 처리하고, 실행 중 상태는 주석으로만 남겨 둠. _block()(runner.py:395-399)은 선행 작업 검증 여부를 확인하지 않음.",
+        "suggested_test": "후속 작업 B가 REVIEWING일 때 A를 invalidate_task로 무효화하고, 이어서 리뷰어가 BLOCKED를 돌려주게 한다. B의 최종 상태가 pending인지(또는 문서화된 대로 blocked이고 진행률에서 빠지는지) 단언한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/planning.py",
+        "line": 30,
+        "description": "제품 코드에 있는 create_project()는 경로 정규화, Git 저장소 확인, 요구사항 문서 확인을 모두 건너뛰고 Project를 만든다. 지금은 tests/conftest.py와 통합 테스트에서만 쓰이지만, 제품 코드가 이 함수를 쓰기 시작하면 AC-01.2/01.3의 보장을 우회하게 된다. 테스트 헬퍼로 옮기거나 이름에 테스트 전용임을 드러내길 권한다.",
+        "evidence": "planning.py:30-34. 호출처는 tests/conftest.py:72와 tests/integration/*만 있음.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 76,
+        "description": "path_allowed는 fnmatch를 쓰는데, fnmatch의 '*'는 '/'도 매치한다. 그래서 allowed_paths=['src/*']를 주면 'src/a/b/c.py' 같은 하위 디렉터리 경로도 허용된다. 사용자가 glob 의미를 오해하면 허용 범위가 의도보다 넓어질 수 있다. 지금 AC-06.3 테스트는 이 경계 사례를 다루지 않는다.",
+        "evidence": "repo.py:77-79 fnmatch.fnmatch(path, pat)",
+        "suggested_test": "allowed=['src/*']일 때 'src/a/b.py'의 허용 여부를 명시적으로 단언하고 문서화한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 308,
+        "description": "AC-06.3 검사는 worktree 스냅샷의 diff만 본다. 에이전트가 절대 경로로 대상 사용자 저장소나 worktree 밖의 파일을 바꾸면 감지되지 않는다. PRD §10에 'worktree는 보안 경계가 아니다'라고 되어 있어 AC 범위 안으로 보이지만, 사용자 저장소의 상태가 실행 전후로 같은지 확인하는 사후 검사가 있으면 AC-06.2의 '사용자 파일 보호'가 더 단단해진다.",
+        "evidence": "_take_snapshot는 snap.changed_files(worktree 기준 diff)만 검사함.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

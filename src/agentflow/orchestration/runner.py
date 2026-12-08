@@ -46,7 +46,13 @@ from agentflow.domain.models import (
     Severity,
 )
 from agentflow.domain.states import TaskEvent, TaskStatus, transition
-from agentflow.git.repo import GitError, Worktree, WorktreeManager, disallowed_paths
+from agentflow.git.repo import (
+    GitError,
+    Worktree,
+    WorktreeManager,
+    disallowed_paths,
+    tree_hash,
+)
 from agentflow.orchestration.planning import (
     approved_baseline_id,
     dependencies_verified,
@@ -197,9 +203,9 @@ class TaskRunner:
             try:
                 wt = self._prepare_workspace(ctx)
             except GitError as exc:
-                self._block(run_id, task_id, f"작업 공간 준비 실패: {exc}")
-                return TaskStatus.BLOCKED
+                return self._block(run_id, task_id, f"작업 공간 준비 실패: {exc}")
             workdir = str(wt.path) if wt else None
+            user_before = self._user_repo_state()
             impl_result, _ = await self._call_agent(
                 run_id,
                 ctx,
@@ -207,9 +213,16 @@ class TaskRunner:
                 self._implementer_prompt(ctx, feedback),
                 workdir=workdir,
             )
+            if user_before is not None and self._user_repo_state() != user_before:
+                # 에이전트가 작업 공간 밖(사용자 저장소)을 바꿨거나 사용자가 동시에 작업했다.
+                # 어느 쪽이든 사용자 파일을 되돌리지 않고 사람에게 넘긴다 (AC-06.2).
+                return self._block(
+                    run_id,
+                    task_id,
+                    "구현 에이전트 실행 중 사용자 저장소 변경 감지 (에이전트 또는 사용자)",
+                )
             if impl_result.status is AgentResultStatus.BLOCKED:
-                self._block(run_id, task_id, f"구현 에이전트 차단: {impl_result.error}")
-                return TaskStatus.BLOCKED
+                return self._block(run_id, task_id, f"구현 에이전트 차단: {impl_result.error}")
             snapshot = self._take_snapshot(run_id, ctx, wt, impl_result)
             if isinstance(snapshot, str):
                 feedback = [Finding(severity=Severity.HIGH, description=snapshot)]
@@ -220,17 +233,23 @@ class TaskRunner:
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
             # 리뷰와 검사는 스냅샷 SHA를 풀어 낸 복사본에서 한다 (작업 worktree 오염 방지).
             try:
-                verify_dir = self._export(sha)
+                review_dir = self._export(sha)
             except GitError as exc:
-                self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
-                return TaskStatus.BLOCKED
+                return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
+            before_hash = tree_hash(review_dir) if review_dir else None
 
             decision, env_error, reviews_fake = await self._review(
-                run_id, ctx, sha, str(verify_dir) if verify_dir else None
+                run_id, ctx, sha, str(review_dir) if review_dir else None
             )
             if env_error is not None:
-                self._block(run_id, task_id, env_error)
-                return TaskStatus.BLOCKED
+                return self._block(run_id, task_id, env_error)
+            if review_dir is not None and tree_hash(review_dir) != before_hash:
+                # 리뷰가 읽기 전용이 아니었다. 그 리뷰 결과는 같은 스냅샷에 대한 것이라 볼 수 없다.
+                decision = GateDecision(
+                    passed=False,
+                    reasons=["리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)"],
+                    feedback=[],
+                )
             if not decision.passed:
                 feedback = decision.feedback
                 self._move(
@@ -241,10 +260,13 @@ class TaskRunner:
 
             # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
             is_fake = impl_result.is_fake or reviews_fake
-            gate = await self._validate(run_id, ctx, sha, is_fake, verify_dir)
+            try:
+                check_dir = self._export(sha)  # 검사는 리뷰와 별개의 새 복사본에서
+            except GitError as exc:
+                return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
+            gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
             if gate == "env_error":
-                self._block(run_id, task_id, "필수 검사 도구 없음")
-                return TaskStatus.BLOCKED
+                return self._block(run_id, task_id, "필수 검사 도구 없음")
             if isinstance(gate, list):
                 feedback = gate
                 self._move(
@@ -271,6 +293,11 @@ class TaskRunner:
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
             return self._mark_verified(run_id, ctx, sha, is_fake)
+
+    def _user_repo_state(self) -> tuple[str, str] | None:
+        if self._config.workspace is None:
+            return None
+        return self._config.workspace.user_repo_state()
 
     def _export(self, sha: str) -> Path | None:
         if self._config.workspace is None:
@@ -392,11 +419,27 @@ class TaskRunner:
                 apply_event(s, run_id, task_id, TaskEvent.RETRY)
             return TaskStatus(task.status)
 
-    def _block(self, run_id: int, task_id: int, reason: str) -> None:
+    def _block(self, run_id: int, task_id: int, reason: str) -> TaskStatus:
+        """환경 문제로 차단한다. 단, 그 사이 선행 작업이 무효화되었으면 PENDING으로 보낸다.
+
+        기준선 v2 AC-03.4: 실행 중이던 후속 작업이 무효화 뒤 환경 오류로 끝나도
+        BLOCKED에 머물지 않고 pending으로 간다 (v2 리뷰 2회차 지적).
+        """
         with self._sf.begin() as s:
-            s.get_one(Task, task_id).blocked_reason = reason
+            task = s.get_one(Task, task_id)
+            task.blocked_reason = reason
             apply_event(s, run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason})
+            if not dependencies_verified(s, task_id):
+                apply_event(
+                    s,
+                    run_id,
+                    task_id,
+                    TaskEvent.DEPENDENCY_INVALIDATED,
+                    {"reason": "선행 작업 검증 상실", "previous_blocked_reason": reason},
+                )
+                task.blocked_reason = None
             sync_requirement_statuses(s, task_id)
+            return TaskStatus(task.status)
 
     def _set_snapshot(self, task_id: int, sha: str) -> None:
         with self._sf.begin() as s:

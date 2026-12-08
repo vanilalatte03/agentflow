@@ -113,11 +113,11 @@ async def test_runner_rejects_renamed_acceptance_test(
 def test_baseline_status_cannot_be_rolled_back(
     sf: sessionmaker[Session], sql: str, target: str
 ) -> None:
-    from agentflow.orchestration.planning import create_project
+    from agentflow.testing.factories import create_project_unchecked
     from conftest import requirement_specs
 
     with sf.begin() as s:
-        p = create_project(s, "p", "/r")
+        p = create_project_unchecked(s, "p", "/r")
         b1 = create_baseline(s, p.id, "v1", requirement_specs(1))
         approve_baseline(s, b1.id)
         if "v2" in target or "superseded" in target:
@@ -206,7 +206,6 @@ def test_delete_requirement_api(sf: sessionmaker[Session], repo: Path) -> None:
         "/projects", json={"name": "c", "repo_path": str(repo), "requirements_path": "docs/req.md"}
     ).json()["id"]
     body = {
-        "source_text": "s",
         "requirements": [
             {"external_id": "S-01", "description": "d"},
             {"external_id": "S-02", "description": "e"},
