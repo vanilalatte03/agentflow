@@ -18,6 +18,7 @@
 | 규칙 | 서비스 계층 | DB |
 |---|---|---|
 | 승인 기준선 불변 (AC-02.2) | `BaselineImmutableError` | `BEFORE UPDATE/DELETE/INSERT` 트리거, 내용 열만 대상 (status 열은 제외) |
+| 기준선 상태 전이 (v2 리뷰 1회차 반영) | `approve_baseline` | `draft→approved`, `approved→superseded`만 허용하는 트리거. 없으면 status를 `draft`로 되돌려 요구사항 불변 트리거를 두 단계로 우회할 수 있었다 |
 | 승인 기준선 1개 (AC-02.4) | 승인 시 이전 것을 superseded로 | 부분 고유 인덱스 `WHERE status='approved'` |
 | 활성 attempt 1개 (AC-10.3) | 실행 루프가 순차 처리 | 부분 고유 인덱스 `(task_id, role) WHERE status IN ('intent','running')` |
 | 통합 1회 (AC-10.4) | 마커 조회 후 건너뜀 | `UNIQUE(task_id, commit_sha)` |

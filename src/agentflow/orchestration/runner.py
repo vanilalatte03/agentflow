@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentflow.agents.base import AgentAdapter, OutputValidationError, validate_output
@@ -219,7 +219,11 @@ class TaskRunner:
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
             # 리뷰와 검사는 스냅샷 SHA를 풀어 낸 복사본에서 한다 (작업 worktree 오염 방지).
-            verify_dir = self._export(sha)
+            try:
+                verify_dir = self._export(sha)
+            except GitError as exc:
+                self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
+                return TaskStatus.BLOCKED
 
             decision, env_error, reviews_fake = await self._review(
                 run_id, ctx, sha, str(verify_dir) if verify_dir else None
@@ -253,19 +257,20 @@ class TaskRunner:
             self._move(run_id, task_id, TaskEvent.GATE_PASSED)
 
             if not self._dependencies_still_verified(task_id):
-                # 실행 중에 선행 작업 검증이 무효화되었다. 통과시키지 않고 재시도 경로로 보내면
-                # _retry_or_block의 준비 상태 재계산이 이 작업을 PENDING으로 돌려보낸다.
-                feedback = []
+                # 실행 중에 선행 작업 검증이 무효화되었다. 이 작업의 결함이 아니므로 재시도 예산을
+                # 쓰지 않고 곧바로 PENDING으로 돌린다 (기준선 v2 AC-03.4).
                 self._move(
-                    run_id, task_id, TaskEvent.INTEGRATION_FAILED, {"reason": "선행 작업 검증 상실"}
+                    run_id,
+                    task_id,
+                    TaskEvent.DEPENDENCY_INVALIDATED,
+                    {"reason": "선행 작업 검증 상실"},
                 )
-                continue
+                return TaskStatus.PENDING
             if not await self._integrate(run_id, ctx, sha):
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
-            self._mark_verified(run_id, ctx, sha, is_fake)
-            return TaskStatus.VERIFIED
+            return self._mark_verified(run_id, ctx, sha, is_fake)
 
     def _export(self, sha: str) -> Path | None:
         if self._config.workspace is None:
@@ -363,10 +368,21 @@ class TaskRunner:
     def _retry_or_block(self, run_id: int, task_id: int) -> TaskStatus:
         """재시도 또는 차단. READY로 돌아갈 때는 선행 작업을 다시 확인한다 (AC-03.3).
 
-        카운터, 상태 전이, 요구사항 상태, 준비 상태 재계산을 한 트랜잭션으로 묶는다.
+        선행 확인, 카운터, 상태 전이, 요구사항 상태를 한 트랜잭션으로 묶는다.
         """
         with self._sf.begin() as s:
             task = s.get_one(Task, task_id)
+            if not dependencies_verified(s, task_id):
+                # 선행 작업이 무효화되었다. 재시도 예산을 쓰지 않고 PENDING으로 (AC-03.4 v2).
+                apply_event(
+                    s,
+                    run_id,
+                    task_id,
+                    TaskEvent.DEPENDENCY_INVALIDATED,
+                    {"reason": "선행 작업 검증 상실"},
+                )
+                sync_requirement_statuses(s, task_id)
+                return TaskStatus.PENDING
             if task.retry_count >= self._config.max_fix_retries:
                 task.blocked_reason = f"수정 재시도 한도({self._config.max_fix_retries}회) 초과"
                 apply_event(s, run_id, task_id, TaskEvent.RETRY_EXHAUSTED)
@@ -374,7 +390,6 @@ class TaskRunner:
             else:
                 task.retry_count += 1
                 apply_event(s, run_id, task_id, TaskEvent.RETRY)
-                refresh_readiness(s, task.project_id)
             return TaskStatus(task.status)
 
     def _block(self, run_id: int, task_id: int, reason: str) -> None:
@@ -589,13 +604,26 @@ class TaskRunner:
                 )
         return True
 
-    def _mark_verified(self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool) -> None:
+    def _mark_verified(self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool) -> TaskStatus:
         """VERIFIED 전이, 증거 기록, 요구사항 상태, 후속 작업 준비를 한 트랜잭션으로 처리한다.
 
         중간에 프로세스가 죽어도 'VERIFIED인데 증거가 없는' 상태가 커밋되지 않는다.
-        (리뷰 1회차 지적)
+        트랜잭션의 첫 문장을 쓰기로 해 쓰기 잠금을 먼저 잡은 뒤 선행 작업을 다시 확인한다.
+        그 사이 다른 세션이 선행 작업을 무효화할 수 없으므로 확인과 기록 사이의 틈(TOCTOU)이
+        닫힌다 (v2 리뷰 1회차 지적, 추적표 K3 일부 해소).
         """
         with self._sf.begin() as s:
+            s.execute(update(Task).where(Task.id == ctx.task_id).values(updated_at=utcnow()))
+            if not dependencies_verified(s, ctx.task_id):
+                apply_event(
+                    s,
+                    run_id,
+                    ctx.task_id,
+                    TaskEvent.DEPENDENCY_INVALIDATED,
+                    {"reason": "선행 작업 검증 상실 (기록 직전 확인)"},
+                )
+                sync_requirement_statuses(s, ctx.task_id)
+                return TaskStatus.PENDING
             apply_event(s, run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
             task = s.get_one(Task, ctx.task_id)
             task.verified_sha = sha
@@ -616,6 +644,7 @@ class TaskRunner:
             s.flush()
             sync_requirement_statuses(s, ctx.task_id)
             refresh_readiness(s, task.project_id)
+        return TaskStatus.VERIFIED
 
     # -------------------------------------------------------------- prompts
     def _implementer_prompt(self, ctx: _TaskContext, feedback: Sequence[Finding]) -> str:
@@ -738,11 +767,18 @@ def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
     _invalidate_one(session, task_id, {"reason": reason})
     invalidated = [task_id]
     for dep_id in downstream_task_ids(session, task_id):
-        if session.get_one(Task, dep_id).status == TaskStatus.VERIFIED.value:
-            _invalidate_one(
-                session, dep_id, {"reason": f"선행 작업 무효화: {reason}", "cause_task_id": task_id}
-            )
+        dep = session.get_one(Task, dep_id)
+        cause: dict[str, Any] = {"reason": f"선행 작업 무효화: {reason}", "cause_task_id": task_id}
+        if dep.status == TaskStatus.VERIFIED.value:
+            _invalidate_one(session, dep_id, cause)
             invalidated.append(dep_id)
+        elif dep.status in (TaskStatus.RETRY_WAIT.value, TaskStatus.BLOCKED.value):
+            # 기준선 v2 AC-03.4: 모든 후속 작업을 pending으로. 차단 사유는 이벤트에 남긴다.
+            cause["previous_blocked_reason"] = dep.blocked_reason
+            apply_event(session, None, dep_id, TaskEvent.DEPENDENCY_INVALIDATED, cause)
+            dep.blocked_reason = None
+            invalidated.append(dep_id)
+        # 실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.
     for tid in invalidated:
         sync_requirement_statuses(session, tid)
     refresh_readiness(session, task.project_id)

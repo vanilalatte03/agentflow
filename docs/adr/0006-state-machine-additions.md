@@ -1,4 +1,4 @@
-# ADR-0006 PRD 상태도에 없던 전이 4개 추가
+# ADR-0006 PRD 상태도에 없던 전이 7개 추가
 
 - 상태: accepted (구현 판단, 사용자 검토 대상)
 - 날짜: 2026-12-08
@@ -32,18 +32,22 @@ A는 의미를 왜곡한다.
 | READY --DEPENDENCY_INVALIDATED--> PENDING | AC-03.4 |
 | REVIEWING --ENVIRONMENT_ERROR--> BLOCKED | 리뷰어 인증, 한도 문제 |
 | VALIDATING --ENVIRONMENT_ERROR--> BLOCKED | 검사 도구 미설치 |
+| INTEGRATING --DEPENDENCY_INVALIDATED--> PENDING | (기준선 v2 후 추가) 실행 중 선행 무효화 감지. 재시도 예산을 쓰지 않는다 |
+| RETRY_WAIT --DEPENDENCY_INVALIDATED--> PENDING | (같은 이유) 재시도 대기 중 선행 무효화 |
+| BLOCKED --DEPENDENCY_INVALIDATED--> PENDING | (같은 이유) AC-03.4 v2 "모든 후속 작업을 pending으로". 이전 차단 사유는 이벤트에 남긴다 |
 
 ## 반례 / 실패 가능성
 
 - 리뷰어 출력이 깨진 경우(인증 문제가 아니라 형식 문제)는 여전히 CHANGES_REQUESTED로 가서 구현 에이전트의 재시도 예산을 쓴다. 구현자 잘못이 아닌데 구현자가 다시 돈다. M3에서 "리뷰어만 다시 실행"하는 경로를 검토한다.
 - 무효화 후 선행 작업이 없는 작업은 곧바로 READY가 된다. 무효화 자체가 재실행 요청이 되는 셈이다. 사람이 원인을 보기 전에 자동 재실행되는 것이 맞는지는 M4에서 다시 본다.
 
-- (리뷰 1, 2회차 후 추가) 실행 도중 선행 작업이 무효화되면 후속 작업은 INTEGRATION_FAILED를 거쳐 재시도 경로로 간다. 이 과정에서 후속 작업 자체에 결함이 없는데도 재시도 예산을 쓴다 (추적표 K2). 무효화 전용 전이를 추가할지 M4에서 결정한다.
+- (리뷰 1, 2회차 후 추가) 실행 도중 선행 작업이 무효화되면 후속 작업이 INTEGRATION_FAILED를 거쳐 재시도 예산을 쓰는 문제(K2)가 있었다. 기준선 v2 리뷰에서 두 리뷰어 모두 이를 AC-03.4 v2 위반으로 판정했고, 무효화 전용 전이 3개를 추가해 해소했다.
+- BLOCKED 작업을 선행 무효화로 PENDING에 보내면 '사람이 봐야 하는' 표시가 사라진다. 차단 원인(예: 인증 만료)이 남아 있으면 다시 실행될 때 같은 이유로 다시 BLOCKED가 되므로 정보가 영구히 사라지지는 않는다. 이전 차단 사유는 이벤트 payload에 남긴다.
 
 ## 실제 검증 결과
 
-- `tests/unit/test_states.py::test_table_matches_prd_diagram_plus_documented_additions`가 표 전체 = PRD 전이 14개 + 이 ADR의 4개임을 고정한다. 이 ADR 없이 전이가 늘면 테스트가 실패한다.
-- 모든 (상태, 이벤트) 조합 144개 중 표에 없는 126개가 거절됨을 확인 (`test_illegal_transitions_rejected`).
+- `tests/unit/test_states.py::test_table_matches_prd_diagram_plus_documented_additions`가 표 전체 = PRD 전이 14개 + 이 ADR의 7개임을 고정한다. 이 ADR 없이 전이가 늘면 테스트가 실패한다.
+- 모든 (상태, 이벤트) 조합 144개 중 표에 없는 123개가 거절됨을 확인 (`test_illegal_transitions_rejected`).
 - VERIFIED로 들어가는 길은 통합 통과 하나뿐임을 확인 (`test_verified_is_only_reached_through_integration`).
 
 ## 배운 점

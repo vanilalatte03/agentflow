@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -21,6 +22,10 @@ class TaskSpec:
     title: str
     requirement_ids: list[str]
     depends_on: list[str] = field(default_factory=lambda: list[str]())
+
+
+_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+"""작업 키는 브랜치 이름과 디렉터리 이름에 쓰인다. 경로 조작 문자를 허용하지 않는다."""
 
 
 class PlanValidationError(Exception):
@@ -70,6 +75,11 @@ def validate_plan(tasks: Sequence[TaskSpec], requirement_ids: Iterable[str]) -> 
     """AC-03.1(요구사항 매핑 필수)과 AC-03.2(순환 금지)를 검사한다."""
     known_reqs = set(requirement_ids)
     keys = [t.key for t in tasks]
+    for key in keys:
+        if not _KEY.fullmatch(key) or ".." in key:
+            raise PlanValidationError(
+                f"작업 키 형식 오류: {key!r} (영문, 숫자, '.', '_', '-'만, 64자 이하)"
+            )
     if len(keys) != len(set(keys)):
         raise PlanValidationError("작업 키 중복")
     key_set = set(keys)

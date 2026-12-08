@@ -1,0 +1,98 @@
+{
+  "_meta": {
+    "commit_sha": "df70d9e948db93bbf7aff653201068d505665ea6",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 28,
+    "duration_ms": 88725,
+    "estimated_list_cost_usd": 0.9814674000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "df70d9e948db93bbf7aff653201068d505665ea6",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 138,
+        "description": "AC-06.3: the changed-file list comes from `git diff --name-only base sha` with git's default rename detection still on. When a file is renamed, `--name-only` lists only the new path. An agent can move a file from outside the allowed paths into an allowed path, for example `git mv tests/acceptance/test_slugify_acceptance.py tests/unit/test_x.py`, which is ≥50% similar. The deletion of the original file (a change outside the allowed paths) is never reported, so `disallowed_paths` (runner.py:303) passes. This means an acceptance test can be removed without detection. The fix is to add `--no-renames` (or use `--name-status --no-renames`) so both the old and new paths are included.",
+        "evidence": "repo.py:138 `run_git([\"diff\", \"--name-only\", wt.base_sha, sha], wt.path)` — no --no-renames. test_worktree.py:211-240 only covers in-place edits to the acceptance test; there is no rename or delete case.",
+        "suggested_test": "In the worktree, rename `tests/acceptance/test_slugify_acceptance.py` unchanged to `tests/unit/test_moved.py`, take a snapshot, and assert that `snap.changed_files` includes the original path and that `disallowed_paths` is not empty. Also add a runner-level case where `check:allowed_paths` == failed.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 255,
+        "description": "AC-03.4 (v2) says every downstream task goes back to `pending`. When a downstream task is already in flight (integrating) at the moment of invalidation, it takes the INTEGRATION_FAILED→RETRY_WAIT path. `_retry_or_block` (runner.py:368-377) then increments `retry_count`, or sends the task to BLOCKED via RETRY_EXHAUSTED once the limit is reached. As a result, invalidating an upstream task uses up the downstream task's fix-retry budget, and at the limit the task becomes `blocked` instead of `pending`. That is neither a fault of the implementation nor the state the AC requires.",
+        "evidence": "runner.py:255-262 → `continue` → runner.py:191-192 `_retry_or_block` → line 370 `if task.retry_count >= max_fix_retries: RETRY_EXHAUSTED`. test_review_round1_fixes.py:63-101 only checks the case with retry budget left.",
+        "suggested_test": "Set `retry_count` to `max_fix_retries` and invalidate the upstream task while the downstream task is integrating. Assert that the downstream task ends up `pending`, not `blocked`, and that `retry_count` does not increase.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 740,
+        "description": "AC-03.4 (v2): `invalidate_task` only invalidates downstream tasks that are VERIFIED. READY tasks go back to PENDING through `refresh_readiness`. Downstream tasks in RETRY_WAIT or BLOCKED are left alone. A RETRY_WAIT task later passes through `_retry_or_block` and loses a retry. A BLOCKED task stays blocked. Neither one is returned to `pending` as the AC's \"all downstream tasks\" requires. If this exception is intended, it should be stated in the AC or an ADR.",
+        "evidence": "runner.py:740-745 only handles `status == VERIFIED`; planning.py:191-194 only handles READY→PENDING.",
+        "suggested_test": "With A→B and B in RETRY_WAIT, call `invalidate_task(A)` and check B's status and `retry_count`.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 267,
+        "description": "TOCTOU: the upstream check (line 255, in its own session) and `_mark_verified` (line 267, in a different transaction) are separated by `await self._integrate`, which runs git integration. If another process invalidates the upstream task during that window, the downstream task becomes VERIFIED anyway. `_mark_verified` should re-check `dependencies_verified` inside the same transaction.",
+        "evidence": "runner.py:255 `_dependencies_still_verified` → 263 `await _integrate` → 598 `_mark_verified` has no upstream re-check.",
+        "suggested_test": "Use an Integrator stub that calls `invalidate_task` on the upstream task during integration, then assert that the downstream task does not become VERIFIED.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 268,
+        "description": "AC-02.2 (storage layer): the trigger only protects `project_id`, `version` and `source_hash`, not `baselines.status`. Raw SQL can run `UPDATE baselines SET status='draft'` and then change or delete requirements, which disables the requirement immutability triggers in two steps. Status transitions should also be restricted at the DB level: approved→superseded only, superseded is terminal.",
+        "evidence": "schema.py:268-273 `BEFORE UPDATE OF project_id, version, source_hash ON baselines`; the tests at test_persistence.py:75-94 do not cover a status rollback.",
+        "suggested_test": "On an approved baseline, run `UPDATE baselines SET status='draft'` and assert it fails with IntegrityError.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/api/app.py",
+        "line": 87,
+        "description": "Duplicate registration is checked first in the application (SELECT in projects.py:53). If two requests register at the same time, the unique constraint raises an IntegrityError that is not caught, so the client gets a 500 instead of 409 duplicate_project.",
+        "evidence": "app.py:87-94 only catches RegistrationError.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/api/app.py",
+        "line": 161,
+        "description": "AC-02.2 (API): the only modification endpoint is PATCH for description. There is no endpoint for deleting a requirement or changing its weight or acceptance criteria, so the API-level rejection of a delete is never tested (it would be an implicit 405). If the AC means an explicit rejection, add a test that confirms the 405 or 409.",
+        "evidence": "app.py has no DELETE /requirements route.",
+        "suggested_test": "Assert that `DELETE /requirements/{id}` returns 4xx and that the requirement remains.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

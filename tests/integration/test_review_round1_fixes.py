@@ -86,19 +86,14 @@ async def test_prerequisite_invalidated_during_run_blocks_successor_verification
             if e.event_type.startswith("task_")
         ]
     path = [e["to"] for e in t2_events]
-    assert path[:9] == [
-        "ready",
-        "running",
-        "reviewing",
-        "validating",
-        "integrating",
-        "retry_wait",
-        "ready",
-        "pending",
-        "ready",
-    ]
+    # 기준선 v2 AC-03.4: 재시도(retry_wait)를 거치지 않고 곧바로 pending
+    assert path[:7] == [
+        "ready", "running", "reviewing", "validating", "integrating", "pending", "ready",
+    ]  # fmt: skip
     assert any(e.get("reason") == "선행 작업 검증 상실" for e in t2_events)
     assert statuses(sf) == {"T-1": "verified", "T-2": "verified"}
+    with sf() as s:
+        assert s.get_one(Task, t2).retry_count == 0  # 후속 작업의 재시도 예산을 쓰지 않음
 
 
 def test_unblock_with_unverified_prerequisite_goes_pending(sf: sessionmaker[Session]) -> None:
@@ -111,13 +106,103 @@ def test_unblock_with_unverified_prerequisite_goes_pending(sf: sessionmaker[Sess
         apply_event(s, None, t2, TaskEvent.START)
         apply_event(s, None, t2, TaskEvent.ENVIRONMENT_ERROR)
         s.get_one(Task, t2).retry_count = 2
-        invalidate_task(s, t1, "선행 무효")
+        # 연쇄 무효화를 거치지 않고 선행 작업만 VERIFIED에서 벗어난 상태를 만든다
+        # (불일치 상태에서도 UNBLOCK 경로가 의존성을 확인하는지 보기 위함)
+        apply_event(s, None, t1, TaskEvent.INVALIDATE)
         assert unblock_task(s, t2, "인증 갱신 완료").value == "pending"
         assert s.get_one(Task, t2).retry_count == 0
     with sf.begin() as s:
         drive_to_verified(s, t1)
         refresh_readiness(s, seeded.project_id)
     assert statuses(sf)["T-2"] == "ready"
+
+
+def test_invalidation_sends_blocked_and_retry_wait_descendants_to_pending(
+    sf: sessionmaker[Session],
+) -> None:
+    """v2 리뷰 1회차 (B): 기준선 v2 AC-03.4는 '모든 후속 작업'을 pending으로 돌린다."""
+    tasks = [
+        TaskSpec("T-1", "a", ["R-01"]),
+        TaskSpec("T-2", "b", ["R-02"], depends_on=["T-1"]),
+        TaskSpec("T-3", "c", ["R-02"], depends_on=["T-1"]),
+    ]
+    seeded = seed(sf, tasks=tasks, reqs=requirement_specs(2))
+    t1, t2, t3 = (seeded.task_ids[k] for k in ("T-1", "T-2", "T-3"))
+    with sf.begin() as s:
+        drive_to_verified(s, t1)
+        refresh_readiness(s, seeded.project_id)
+        for tid in (t2, t3):
+            apply_event(s, None, tid, TaskEvent.START)
+        apply_event(s, None, t2, TaskEvent.ENVIRONMENT_ERROR)  # BLOCKED
+        s.get_one(Task, t2).blocked_reason = "인증 만료"
+        apply_event(s, None, t3, TaskEvent.IMPLEMENTATION_FAILED)  # RETRY_WAIT
+        s.get_one(Task, t3).retry_count = 1
+        invalidated = invalidate_task(s, t1, "선행 무효")
+    assert set(invalidated) == {t1, t2, t3}
+    assert statuses(sf) == {"T-1": "ready", "T-2": "pending", "T-3": "pending"}
+    with sf() as s:
+        t2_event = s.scalars(
+            select(Event).where(
+                Event.task_id == t2, Event.event_type == "task_dependency_invalidated"
+            )
+        ).one()
+        assert json.loads(t2_event.payload_json)["previous_blocked_reason"] == "인증 만료"
+        assert s.get_one(Task, t3).retry_count == 1  # 예산은 줄지 않는다
+
+
+async def test_retry_wait_with_lost_dependency_does_not_burn_budget(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """v2 리뷰 1회차 (A, B): 재시도 대기 중 선행이 무효화되면 예산 소모나 blocked 없이 pending."""
+    seeded = seed(sf, tasks=CHAIN, reqs=requirement_specs(2))
+    t1, t2 = seeded.task_ids["T-1"], seeded.task_ids["T-2"]
+    with sf.begin() as s:
+        drive_to_verified(s, t1)
+        refresh_readiness(s, seeded.project_id)
+        apply_event(s, None, t2, TaskEvent.START)
+        apply_event(s, None, t2, TaskEvent.IMPLEMENTATION_FAILED)
+        s.get_one(Task, t2).retry_count = 3  # 한도에 닿은 상태
+        apply_event(s, None, t1, TaskEvent.INVALIDATE)  # 연쇄 없이 선행만 무효
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    runner = make_runner(sf, tmp_path, fake)
+    run_id = runner.start_run(seeded.project_id)
+    assert (await runner.run_task(run_id, t2)).value == "pending"
+    with sf() as s:
+        task = s.get_one(Task, t2)
+        assert (task.status, task.retry_count, task.blocked_reason) == ("pending", 3, None)
+    assert fake.calls(IMPL) == 0
+
+
+async def test_invalidation_during_integration_window_prevents_verified(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """v2 리뷰 1회차 (B, TOCTOU): 선행 재확인 뒤 통합 도중 무효화되어도 verified가 되지 않는다."""
+    seeded = seed(sf, tasks=CHAIN, reqs=requirement_specs(2))
+    t1 = seeded.task_ids["T-1"]
+
+    class InvalidatingIntegrator:
+        async def integrate(self, task_key: str, commit_sha: str) -> bool:
+            if task_key == "T-2":
+                with sf.begin() as s:
+                    invalidate_task(s, t1, "통합 도중 무효화")
+            return True
+
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    runner = TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config, InvalidatingIntegrator())
+    run_id = runner.start_run(seeded.project_id)
+    assert (await runner.run_task(run_id, t1)).value == "verified"
+    assert (await runner.run_task(run_id, seeded.task_ids["T-2"])).value == "pending"
+    with sf() as s:
+        rows = list(
+            s.scalars(
+                select(Verification).where(
+                    Verification.task_id == seeded.task_ids["T-2"],
+                    Verification.check_type == "task_verified",
+                )
+            )
+        )
+    assert rows == []
 
 
 # ------------------------------------------------- high (B): 저장 계층의 전이 강제 (AC-04.3)

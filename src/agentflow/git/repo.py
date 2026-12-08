@@ -84,6 +84,17 @@ def disallowed_paths(changed: Sequence[str], allowed: Sequence[str]) -> list[str
     return [p for p in changed if not path_allowed(p, allowed)]
 
 
+def changed_paths(cwd: Path, base: str, sha: str) -> list[str]:
+    """base와 sha 사이에 바뀐 모든 경로.
+
+    --no-renames: 이름 변경을 '삭제 + 추가'로 보고하게 해 원래 경로가 빠지지 않게 한다.
+    기본 rename 감지를 쓰면 허용 경로 밖 파일을 안으로 옮겨도 원래 경로가 보이지 않는다
+    (v2 리뷰 1회차 high). -z: 공백이나 비ASCII 경로가 따옴표나 이스케이프로 바뀌지 않게 한다.
+    """
+    out = run_git(["diff", "--name-only", "--no-renames", "-z", base, sha], cwd)
+    return sorted(p for p in out.split("\0") if p)
+
+
 @dataclass(frozen=True)
 class Worktree:
     path: Path
@@ -135,8 +146,7 @@ class WorktreeManager:
         if staged:
             run_git([*_COMMIT_CONFIG, "commit", "--no-verify", "-q", "-m", message], wt.path)
         sha = head_sha(wt.path)
-        changed = run_git(["diff", "--name-only", wt.base_sha, sha], wt.path).split()
-        return Snapshot(sha=sha, changed_files=sorted(changed))
+        return Snapshot(sha=sha, changed_files=changed_paths(wt.path, wt.base_sha, sha))
 
     def export(self, sha: str) -> Path:
         """스냅샷 SHA의 내용을 별도 디렉터리에 풀어 돌려준다 (읽기 전용 검증용 복사본).
@@ -148,19 +158,22 @@ class WorktreeManager:
         dest = self.root / "exports" / sha
         if dest.exists():
             return dest
-        data = subprocess.run(  # noqa: S603  # nosec B603
-            [GIT, "archive", "--format=tar", sha],
-            cwd=self.repo,
-            capture_output=True,
-            check=True,
-            timeout=120,
-        ).stdout
-        tmp = dest.with_name(f"{sha}.partial")
-        shutil.rmtree(tmp, ignore_errors=True)
-        tmp.mkdir(parents=True)
-        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            tar.extractall(tmp, filter="data")  # 경로 탈출, 링크 공격 차단
-        tmp.rename(dest)  # 다 풀린 뒤에만 보이게 한다
+        try:
+            data = subprocess.run(  # noqa: S603  # nosec B603
+                [GIT, "archive", "--format=tar", sha],
+                cwd=self.repo,
+                capture_output=True,
+                check=True,
+                timeout=120,
+            ).stdout
+            tmp = dest.with_name(f"{sha}.partial")
+            shutil.rmtree(tmp, ignore_errors=True)
+            tmp.mkdir(parents=True)
+            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+                tar.extractall(tmp, filter="data")  # 경로 탈출, 링크 공격 차단
+            tmp.rename(dest)  # 다 풀린 뒤에만 보이게 한다
+        except (subprocess.SubprocessError, OSError, tarfile.TarError) as exc:
+            raise GitError(f"스냅샷 {sha[:12]} 내보내기 실패: {exc}") from exc
         return dest
 
     def remove(self, wt: Worktree) -> None:

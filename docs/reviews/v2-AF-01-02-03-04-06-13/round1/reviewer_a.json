@@ -1,0 +1,108 @@
+{
+  "_meta": {
+    "commit_sha": "df70d9e948db93bbf7aff653201068d505665ea6",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 18,
+    "duration_ms": 83211,
+    "estimated_list_cost_usd": 0.7089168000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "df70d9e948db93bbf7aff653201068d505665ea6",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 138,
+        "description": "A rename can hide a change outside the allowed paths from the gate (AC-06.3). The snapshot's changed files come from `git diff --name-only base sha`. Since Git 2.9, `diff.renames` defaults to true for `git diff`, so a rename is reported only under its new path. If the implementer runs `git mv secrets/config.yml src/config.yml` with allowed_paths=['src/**'], only `src/config.yml` is listed. The deletion of `secrets/config.yml`, which is outside the allowed paths, never reaches `disallowed_paths`. The snapshot passes and that deletion gets integrated.",
+        "evidence": "repo.py:138 `changed = run_git([\"diff\", \"--name-only\", wt.base_sha, sha], wt.path).split()` has no `--no-renames`. runner.py:303 `bad = disallowed_paths(snap.changed_files, ...)` uses this list as-is.",
+        "suggested_test": "In a worktree with allowed_paths=['src/**'], move `docs/x.md` to `src/x.md` with `git mv`, take a snapshot, and assert that `disallowed_paths` contains 'docs/x.md'. Fix: `git diff --name-only --no-renames -z` (or `--name-status --no-renames`).",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 138,
+        "description": "The changed-file list is parsed with `.split()` and without `-z`. A path containing a space is split into separate entries. That can cause false failures, for example a bogus top-level piece 'b.py' being rejected. With core.quotePath on by default, a non-ASCII path comes back wrapped in quotes and escaped, like `\"cfg/\\355\\225\\234.pem\"`. Patterns such as `**/*.pem` in ALWAYS_FORBIDDEN then no longer match, so the forbidden-path check can be bypassed (when allowed_paths=['**']).",
+        "evidence": "repo.py:138 `.split()`; path_allowed in repo.py:76-79 compares the strings as they are with fnmatch.",
+        "suggested_test": "Change the files 'src/a b.py' and 'k/한.pem', take a snapshot, and assert the changed_files values and the disallowed result exactly.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 255,
+        "description": "AC-03.4 says that when a predecessor is invalidated, its successors go back to `pending`. On the path where a running successor detects the lost dependency, the code goes through INTEGRATION_FAILED → RETRY_WAIT → `_retry_or_block`. Here retry_count goes up by 1, and if the retry budget is already used up (`retry_count >= max_fix_retries`), RETRY_EXHAUSTED moves the task to BLOCKED instead of PENDING. The requirement status also becomes 'blocked'. Even when the budget is not used up, retry budget the successor never actually failed on is consumed. The existing test only checks the case where the budget is left (test_review_round1_fixes.py:63-101).",
+        "evidence": "runner.py:255-262 (INTEGRATION_FAILED → continue), runner.py:370-373 (exhausted → RETRY_EXHAUSTED → BLOCKED), runner.py:375 (retry_count += 1)",
+        "suggested_test": "With max_fix_retries=0, invalidate the predecessor while the successor is running. Assert that the successor ends up `pending` (not blocked) and that retry_count is unchanged. Fix: send a lost-dependency case to PENDING through a dedicated event/transition instead of the retry path.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 268,
+        "description": "The storage layer (DB triggers) does not block changes to `baselines.status`. A direct `UPDATE baselines SET status='draft'` on an approved baseline succeeds. Every requirement trigger only checks that 'the baseline is not draft' (`_NOT_DRAFT`), so after that downgrade, the approved baseline's requirements can be edited or deleted freely. A superseded → approved revival is also allowed (as long as it doesn't hit the partial unique index). This is not a direct violation of AC-02.2, which says modification is rejected at the storage layer too, but it is a hole in the defense-in-depth that ADR-0007 is meant to provide.",
+        "evidence": "schema.py:268-273 trg_baseline_content_immutable only covers `UPDATE OF project_id, version, source_hash`; schema.py:247 `_NOT_DRAFT`",
+        "suggested_test": "Assert that raw SQL `UPDATE baselines SET status='draft' WHERE status='approved'` fails with IntegrityError. Add a trigger that allows only draft→approved and approved→superseded.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 53,
+        "description": "The duplicate-registration check (SELECT, then INSERT) is not atomic. When the same repository is registered concurrently, the second request hits the `repo_path` UNIQUE constraint and IntegrityError propagates, which the API turns into a 500. The API only catches RegistrationError (app.py:92), so a request that should get 409 duplicate_project gets a 500 with no error code. The same kind of race applies to create_baseline's version calculation (planning.py:43-50, UNIQUE(project_id, version)) and to concurrent approve (the partial unique index).",
+        "evidence": "projects.py:53-60; app.py:87-94 has no IntegrityError handling",
+        "suggested_test": "Simulate two sessions that each pass the SELECT and then INSERT, and assert that the second gets 409 duplicate_project.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 151,
+        "description": "`export` calls subprocess.run(check=True) directly, so a failure raises CalledProcessError (not GitError). The disk errors from tarfile extraction and `rename` are also left unhandled. runner.py:222 calls `_export` without a try block, so the exception stops the whole run_project. The task is left in REVIEWING and the Run in `running`. There is no lease-expiry handling in M1, so recovering from this needs manual intervention.",
+        "evidence": "repo.py:151-157 check=True; runner.py:222 `verify_dir = self._export(sha)` has no exception handling",
+        "suggested_test": "Run run_task with a workspace whose export raises CalledProcessError, and assert that the task moves to BLOCKED and the Run finishes.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 37,
+        "description": "With `repo_path=\"\"`, `Path(\"\")` becomes `.`, so the server process's current directory gets registered (if it is a Git repository). The input schema (app.py:39) has no min_length either. requirements_path can also be an absolute path outside the repository or include `..`, so any file on the server can be stored as the requirements document. Nothing reads its contents yet, but this widens the attack surface.",
+        "evidence": "projects.py:37-48; app.py:39-40 `repo_path: str`, `requirements_path: str` with no constraints",
+        "suggested_test": "Assert that POST /projects with repo_path='' returns 400 path_not_found, and that a requirements_path outside the repository is rejected.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 113,
+        "description": "The task key (task_key) goes into the worktree path and branch name without validation (`root / f\"v{n}-{task_key}\"`). A key containing `/` or `..` can produce a path outside root or nested in an unexpected way. Git's branch-name rules block most cases, but only as a side effect, not as intended validation. Restrict TaskSpec.key to a whitelist such as `[A-Za-z0-9._-]` with no `..`.",
+        "evidence": "repo.py:113-115; plan.py has no format check on key",
+        "suggested_test": "Assert that validate_plan rejects keys like '../x' and 'a/b'.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

@@ -97,6 +97,16 @@ def update_requirement_description(session: Session, requirement_id: int, text: 
     session.flush()
 
 
+def delete_requirement(session: Session, requirement_id: int) -> None:
+    """draft 기준선의 요구사항만 지울 수 있다 (AC-02.2)."""
+    req = session.get_one(Requirement, requirement_id)
+    baseline = session.get_one(Baseline, req.baseline_id)
+    if baseline.status != "draft":
+        raise BaselineImmutableError(f"기준선 v{baseline.version}은(는) {baseline.status}")
+    session.delete(req)
+    session.flush()
+
+
 def create_tasks(session: Session, baseline_id: int, specs: Sequence[TaskSpec]) -> list[Task]:
     """계획을 검증하고 저장한다. 승인된 기준선에만 작업을 만들 수 있다."""
     baseline = session.get_one(Baseline, baseline_id)

@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from agentflow.git.repo import git_toplevel
@@ -22,6 +23,7 @@ class RegistrationErrorCode(StrEnum):
     PATH_NOT_FOUND = "path_not_found"
     NOT_A_GIT_REPOSITORY = "not_a_git_repository"
     REQUIREMENTS_NOT_FOUND = "requirements_not_found"
+    REQUIREMENTS_OUTSIDE_REPO = "requirements_outside_repo"
     DUPLICATE_PROJECT = "duplicate_project"
 
 
@@ -34,6 +36,8 @@ class RegistrationError(Exception):
 def register_project(
     session: Session, name: str, repo_path: str, requirements_path: str
 ) -> Project:
+    if not repo_path.strip():
+        raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, "경로가 비어 있음")
     raw = Path(repo_path).expanduser()
     if not raw.exists():
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, f"경로 없음: {repo_path}")
@@ -46,16 +50,31 @@ def register_project(
     if not req.is_absolute():
         req = top / req
     req = req.resolve()
+    if not req.is_relative_to(top):
+        raise RegistrationError(
+            RegistrationErrorCode.REQUIREMENTS_OUTSIDE_REPO,
+            f"요구사항 문서는 저장소 안에 있어야 함: {requirements_path}",
+        )
     if not req.is_file():
         raise RegistrationError(
             RegistrationErrorCode.REQUIREMENTS_NOT_FOUND, f"요구사항 문서 없음: {requirements_path}"
         )
-    existing = session.scalars(select(Project).where(Project.repo_path == str(top))).first()
+    existing = find_project_by_path(session, top)
     if existing is not None:
         raise RegistrationError(
             RegistrationErrorCode.DUPLICATE_PROJECT, f"이미 등록된 저장소 (project {existing.id})"
         )
     project = Project(name=name, repo_path=str(top), requirements_path=str(req))
-    session.add(project)
-    session.flush()
+    try:
+        with session.begin_nested():  # 동시 등록 경쟁에서 진 쪽도 409로 끝나게 한다
+            session.add(project)
+            session.flush()
+    except IntegrityError as exc:
+        raise RegistrationError(
+            RegistrationErrorCode.DUPLICATE_PROJECT, "이미 등록된 저장소 (동시 등록)"
+        ) from exc
     return project
+
+
+def find_project_by_path(session: Session, top: Path) -> Project | None:
+    return session.scalars(select(Project).where(Project.repo_path == str(top))).first()

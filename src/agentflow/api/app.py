@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentflow.domain.plan import RequirementSpec
@@ -21,6 +22,7 @@ from agentflow.orchestration.planning import (
     approve_baseline,
     approved_baseline_id,
     create_baseline,
+    delete_requirement,
     update_requirement_description,
 )
 from agentflow.orchestration.projects import (
@@ -36,8 +38,8 @@ DEFAULT_HOST = "127.0.0.1"
 
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    repo_path: str
-    requirements_path: str
+    repo_path: str = Field(min_length=1)
+    requirements_path: str = Field(min_length=1)
 
 
 class ProjectOut(BaseModel):
@@ -107,7 +109,10 @@ def create_app(sf: sessionmaker[Session]) -> FastAPI:
             if s.get(Project, project_id) is None:
                 raise _error(404, "not_found", f"project {project_id} 없음")
             specs = [RequirementSpec(**r.model_dump()) for r in body.requirements]
-            b = create_baseline(s, project_id, body.source_text, specs)
+            try:
+                b = create_baseline(s, project_id, body.source_text, specs)
+            except IntegrityError as exc:  # 동시 생성으로 버전이 겹친 경우, 중복 ID
+                raise _error(409, "conflict", "기준선 버전 또는 요구사항 ID 충돌") from exc
             return {
                 "id": b.id,
                 "version": b.version,
@@ -128,6 +133,8 @@ def create_app(sf: sessionmaker[Session]) -> FastAPI:
                 b = approve_baseline(s, baseline_id)
             except BaselineImmutableError as exc:
                 raise _error(409, "baseline_immutable", str(exc)) from exc
+            except IntegrityError as exc:  # 동시 승인 경쟁
+                raise _error(409, "conflict", "다른 기준선이 동시에 승인됨") from exc
             return {"id": b.id, "version": b.version, "status": b.status}
 
     @app.get("/projects/{project_id}/requirements")
@@ -167,6 +174,17 @@ def create_app(sf: sessionmaker[Session]) -> FastAPI:
                     raise _error(404, "not_found", f"requirement {requirement_id} 없음")
                 update_requirement_description(s, requirement_id, body.description)
                 return {"id": requirement_id, "description": body.description}
+        except BaselineImmutableError as exc:
+            raise _error(409, "baseline_immutable", str(exc)) from exc
+
+    @app.delete("/requirements/{requirement_id}", status_code=204)
+    def delete_requirement_route(requirement_id: int) -> None:
+        """AC-02.2 (API 계층): 승인된 기준선의 요구사항 삭제는 409."""
+        try:
+            with sf.begin() as s:
+                if s.get(Requirement, requirement_id) is None:
+                    raise _error(404, "not_found", f"requirement {requirement_id} 없음")
+                delete_requirement(s, requirement_id)
         except BaselineImmutableError as exc:
             raise _error(409, "baseline_immutable", str(exc)) from exc
 

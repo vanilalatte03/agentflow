@@ -63,12 +63,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "통합 직전 선행 작업 재확인 제거",
     ),
     (
-        RUNNER,
-        "                refresh_readiness(s, task.project_id)\n            return TaskStatus",
-        "            return TaskStatus",
-        "재시도 시 준비 상태 재계산 제거",
-    ),
-    (
         SCHEMA,
         "    WHEN NEW.status != OLD.status AND NOT ({_allowed_status_pairs()})",
         "    WHEN 0",
@@ -129,6 +123,31 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            is_fake = impl_result.is_fake or reviews_fake\n",
         "            is_fake = impl_result.is_fake\n",
         "리뷰 Fake 여부 무시",
+    ),
+    # v2 리뷰 1회차 수정 사항
+    (
+        "src/agentflow/git/repo.py",
+        '["diff", "--name-only", "--no-renames", "-z", base, sha]',
+        '["diff", "--name-only", "-z", base, sha]',
+        "rename 감지로 원래 경로 숨김",
+    ),
+    (
+        SCHEMA,
+        "    BEFORE UPDATE OF status ON baselines\n    WHEN NEW.status != OLD.status AND NOT (",
+        "    BEFORE UPDATE OF status ON baselines\n    WHEN 0 AND NOT (",
+        "기준선 상태 되돌리기 허용",
+    ),
+    (
+        RUNNER,
+        "            if not dependencies_verified(s, task_id):\n                # 선행",
+        "            if False:\n                # 선행",
+        "재시도 대기 중 선행 상실 무시",
+    ),
+    (
+        RUNNER,
+        "            if not dependencies_verified(s, ctx.task_id):\n",
+        "            if False:\n",
+        "기록 직전 선행 재확인 제거",
     ),
 ]
 
