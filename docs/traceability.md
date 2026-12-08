@@ -1,6 +1,6 @@
 # 요구사항 추적표 및 진행률
 
-- 기준선: baseline_version 1, **proposed (미승인)**
+- 기준선: baseline_version 1, **approved (2026-12-08)**
 - 마지막 갱신: 2026-12-08, M0
 
 ## 진행률
@@ -11,9 +11,9 @@
 
 | 지표 | 값 | 비고 |
 |---|---|---|
-| 검증 진행률 | **산정 보류 (기준선 미승인)**, 참고값 0% (0/15) | 승인 전에는 분모가 확정되지 않음 |
+| 검증 진행률 | **0% (0/15)** | 기준선 v1 승인됨 |
 | 작업 완료율 | 0/0 | M1 계획 승인 후 작업 생성 |
-| blocked 요구사항 | 0 | AF-05의 실제 CLI 부분은 승인, 인증 전까지 진행 불가 (D2, D3) |
+| blocked 요구사항 | 0 | Codex 실제 연결은 사용자 로컬 로그인 후 M3에서 진행 (D3) |
 
 ## 요구사항별 상태
 
@@ -44,3 +44,4 @@
 | 2026-12-08 | 실행 환경 조사 (Git, Python, uv, Claude Code, Codex, GitHub) | [`environment-report.md`](environment-report.md), [`evidence/m0/cli-survey.txt`](evidence/m0/cli-survey.txt) |
 | 2026-12-08 | 품질 게이트 스크립트 작성, 양성, 음성 검증 | [`evidence/m0/quality-gate-pass.txt`](evidence/m0/quality-gate-pass.txt), [`evidence/m0/quality-gate-negative.txt`](evidence/m0/quality-gate-negative.txt) |
 | 2026-12-08 | 기준선 v1 초안, ADR 0001~0005, 구현 계획 | 이 저장소 `docs/` |
+| 2026-12-08 | 사용자 결정 D1~D6 승인, GitHub private 저장소 연결 | `docs/implementation-plan.md` §3 |
