@@ -9,10 +9,10 @@
 | 단계 | 내용 | 주로 다루는 요구사항 | 통과 조건 (PRD §12) | 상태 |
 |---|---|---|---|---|
 | M0 | 환경 점검, 기준선 초안, 아키텍처 기록 | (기반) | 실행 환경 보고서, 승인된 기준선 | 보고서 완료, **기준선 승인 대기** |
-| M1 | 수직 슬라이스: FakeAdapter, 단일 작업, SQLite, 상태 머신 | AF-02, 03, 04, 05(Fake), 13 | 성공·실패 작업이 처음부터 끝까지 실행 | 대기 |
-| M2 | Claude 어댑터, worktree, 안전한 subprocess | AF-01, 05(Claude), 06 | 격리된 샘플 저장소에서 실제 구현·테스트 | 대기 |
-| M3 | 리뷰 A/B, Codex 연결, 품질 게이트, 수정 루프 | AF-05(Codex), 07, 08, 09 | 심어 놓은 결함 탐지 후 수정·재검증 | 대기 |
-| M4 | lease/heartbeat, pause/resume/stop, 통합 | AF-10, 11, 12 | 강제 종료·재실행 테스트, 중복 반영 없음 | 대기 |
+| M1 | 수직 슬라이스: FakeAdapter, 단일 작업, SQLite, 상태 머신 | AF-02, 03, 04, 05(Fake), 13 | 성공, 실패 작업이 처음부터 끝까지 실행 | 대기 |
+| M2 | Claude 어댑터, worktree, 안전한 subprocess | AF-01, 05(Claude), 06 | 격리된 샘플 저장소에서 실제 구현, 테스트 | 대기 |
+| M3 | 리뷰 A/B, Codex 연결, 품질 게이트, 수정 루프 | AF-05(Codex), 07, 08, 09 | 심어 놓은 결함 탐지 후 수정, 재검증 | 대기 |
+| M4 | lease/heartbeat, pause/resume/stop, 통합 | AF-10, 11, 12 | 강제 종료, 재실행 테스트, 중복 반영 없음 | 대기 |
 | M5 | SSE, 진행률, 대시보드, 보고서 | AF-13, 14, 15 | 0에서 100%까지 검증 흐름 실제 시연 | 대기 |
 | M6 | 샘플 프로젝트 E2E, 제한 사항 기록 | 전체 | 기준선 전체 증거, 최종 게이트 통과 | 대기 |
 
@@ -48,10 +48,10 @@ M1에서 하지 않는 것: 실제 CLI, Git worktree, API 서버, 대시보드, 
 | `test_baseline_immutable_after_approval` | 승인 후 요구사항 수정이 거절됨 | AC-02.2 |
 | `test_dag_cycle_rejected` | 자기 순환, 3노드 순환 거절과 경로 표시 | AC-03.2 |
 | `test_dependent_not_ready` | 선행 미검증 시 후속 작업이 ready가 아님 | AC-03.3 |
-| `test_fake_contract_schema` | 스키마 불일치·JSON 파싱 실패 결과가 성공이 아님 | AC-05.2 |
+| `test_fake_contract_schema` | 스키마 불일치, JSON 파싱 실패 결과가 성공이 아님 | AC-05.2 |
 | `test_fake_flag_visible` | FakeAdapter 결과에 `is_fake` 기록 | AC-05.3 |
 | `test_e2e_happy_path` | 작업 1개가 verified까지, Event 순서와 Attempt 기록 확인 | AC-04.1 |
-| `test_e2e_fix_loop` | 리뷰 B high 결함 1회 후 수정 통과, retry_count=1, 재시도 시 리뷰·검증 전체 재실행 | AC-09.2 (부분) |
+| `test_e2e_fix_loop` | 리뷰 B high 결함 1회 후 수정 통과, retry_count=1, 재시도 시 리뷰, 검증 전체 재실행 | AC-09.2 (부분) |
 | `test_e2e_retry_exhausted` | 계속 실패하면 3회 후 blocked, 진행률 분자 제외 | AC-09.3, AC-13.2 |
 | `test_review_parse_failure_not_pass` | 리뷰 출력 파싱 실패가 통과로 처리되지 않음 | PRD §7 |
 | `test_restart_restores_state` | DB를 닫고 새 엔진으로 열어 같은 상태 복원 | AC-04.2 |
@@ -65,7 +65,7 @@ M1이 끝나도 `verified`가 되는 요구사항은 없을 가능성이 높다.
 
 | ID | 결정 | 제안 | 이유 |
 |---|---|---|---|
-| D1 | 실행 환경 분리 (ADR-0003) | 개발·Fake 테스트는 클라우드, 실제 장시간 실행은 로컬 | 클라우드 컨테이너는 회수됨 |
+| D1 | 실행 환경 분리 (ADR-0003) | 개발, Fake 테스트는 클라우드, 실제 장시간 실행은 로컬 | 클라우드 컨테이너는 회수됨 |
 | D2 | Claude Code 실제 smoke test 실행 | 짧은 프롬프트 1~2회, `--max-budget-usd` 지정 | AF-05 증거. 구독 사용량 소모 |
 | D3 | Codex 인증 | 사용자 로컬에서 로그인 후 M3에서 연결. 그 전까지 Reviewer B는 별도 Claude 세션 | 이 컨테이너에는 인증 수단이 없고 API 키는 과금 대상 |
 | D4 | 개발 기간 검증 절차 (ADR-0004) | 수동 부트스트랩 리뷰 2세션, M3 이후 dogfooding | DoD를 처음부터 지키기 위함 |
