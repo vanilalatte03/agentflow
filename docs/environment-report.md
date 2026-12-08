@@ -40,6 +40,20 @@
 3. 이 컨테이너처럼 이미 Claude Code 세션 안(`CLAUDECODE` 환경 변수 설정됨)에서 하위 `claude -p`를 실행할 때의 동작.
 4. `--json-schema` 위반 시 CLI가 어떤 형태로 실패하는지.
 
+## 2.1 Claude Code 실제 smoke test 결과 (2026-12-08, 사용자 승인 D2)
+
+증거: [`evidence/smoke/claude-smoke-1.json`](evidence/smoke/claude-smoke-1.json), [`evidence/smoke/claude-smoke-2.json`](evidence/smoke/claude-smoke-2.json). 총 2회 호출, 도구 없음(`--tools ""`), 프롬프트는 stdin으로 전달.
+
+| 확인 항목 | 결과 |
+|---|---|
+| Claude Code 세션 안에서 하위 `claude -p` 실행 (미확인 3) | 동작함. exit 0, 약 2초 |
+| JSON 출력의 사용량 (미확인 2) | `usage`(토큰), `modelUsage`(모델별), `total_cost_usd` 포함. 단 `costBasis: "list"`로 정가 환산값이며 구독 청구액이 아님. AgentFlow는 이것을 "정가 환산 추정"으로 표시하고 실제 비용으로 쓰지 않는다 |
+| 모델 정보 | `modelUsage`의 키로 실제 사용 모델 확인 가능 |
+| `--json-schema` | 성공 시 `structured_output`에 파싱된 객체, `result`에 같은 내용의 문자열. `num_turns`가 2로 늘어남 (스키마 강제를 위한 추가 턴으로 추정, 미확인) |
+| 성공 판정 필드 | `subtype: "success"`, `is_error: false`, `terminal_reason: "completed"` |
+
+여전히 미확인: 구독 한도 도달 시 출력(미확인 1), 스키마를 끝내 만족하지 못할 때의 실패 형태(미확인 4), 구독 인증에서 `--max-budget-usd`의 효과.
+
 ## 3. Codex CLI (0.174.0): 도움말로 확인한 비대화형 옵션
 
 임시 경로(`scratchpad`)에 설치해 `codex exec --help`만 확인했다. 인증은 시도하지 않았다.

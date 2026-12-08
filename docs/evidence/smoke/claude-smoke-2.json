@@ -1,0 +1,76 @@
+{
+  "_note": "claude CLI 2.1.339 실제 호출. 출력에서 아래 키만 발췌. total_cost_usd는 modelUsage.costBasis='list'(정가 환산)이며 구독 청구액이 아님.",
+  "_case": "--json-schema, planted bug add() returns a-b",
+  "_date_utc": "2026-12-08",
+  "_stderr_bytes": 0,
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "api_error_status": null,
+  "terminal_reason": "completed",
+  "num_turns": 2,
+  "result": "{\"verdict\":\"changes_requested\",\"findings\":[\"Logic bug: `add` returns `a - b` (subtraction), not `a + b`. For example, add(2, 3) returns -1 instead of 5. Fix: `return a + b`.\",\"Add tests that would catch this, e.g. `assert add(2, 3) == 5` and `assert add(-1, 1) == 0`.\",\"Optional: add type hints and a docstring, e.g. `def add(a: float, b: float) -> float:`.\"]}",
+  "structured_output": {
+    "verdict": "changes_requested",
+    "findings": [
+      "Logic bug: `add` returns `a - b` (subtraction), not `a + b`. For example, add(2, 3) returns -1 instead of 5. Fix: `return a + b`.",
+      "Add tests that would catch this, e.g. `assert add(2, 3) == 5` and `assert add(-1, 1) == 0`.",
+      "Optional: add type hints and a docstring, e.g. `def add(a: float, b: float) -> float:`."
+    ]
+  },
+  "total_cost_usd": 0.043671999999999996,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 4893,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 226,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 4893,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 226,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 4893,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 4893
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 226,
+      "cacheReadInputTokens": 0,
+      "cacheCreationInputTokens": 4893,
+      "webSearchRequests": 0,
+      "costUSD": 0.043671999999999996,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 0,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 4893,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "duration_ms": 2232,
+  "permission_denials": []
+}

@@ -59,7 +59,9 @@ PRD가 기존 인증 환경 활용을 목표로 하므로 CLI 경로가 맞다. 
 
 ## 실제 검증 결과
 
-도움말 확인만 완료. 실제 호출은 사용자 승인(D2) 후 smoke test로 진행한다.
+- Claude Code: 2026-12-08 smoke test 2회 성공 (환경 보고서 §2.1). `--output-format json`과 `--json-schema`가 기대대로 동작했고 `structured_output` 필드를 어댑터의 1차 입력으로 쓴다. 이 필드가 없거나 `is_error: true`이거나 `subtype`이 `success`가 아니면 실행 오류로 처리한다.
+- 비용 필드는 `costBasis: "list"`인 정가 환산값이므로 `estimated_list_cost_usd`로 이름을 바꿔 저장하고 실제 비용으로 표시하지 않는다.
+- Codex: 미검증 (D3, 사용자 로컬 로그인 후 M3).
 
 ## 배운 점
 

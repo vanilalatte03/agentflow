@@ -1,0 +1,69 @@
+{
+  "_note": "claude CLI 2.1.339 실제 호출. 출력에서 아래 키만 발췌. total_cost_usd는 modelUsage.costBasis='list'(정가 환산)이며 구독 청구액이 아님.",
+  "_case": "plain json, prompt=pong",
+  "_date_utc": "2026-12-08",
+  "_stderr_bytes": 0,
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "api_error_status": null,
+  "terminal_reason": "completed",
+  "num_turns": 1,
+  "result": "pong",
+  "structured_output": null,
+  "total_cost_usd": 0.0170338,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 2102,
+    "cache_read_input_tokens": 649,
+    "output_tokens": 4,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 2102,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 4,
+        "cache_read_input_tokens": 649,
+        "cache_creation_input_tokens": 2102,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 2102
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 4,
+      "cacheReadInputTokens": 649,
+      "cacheCreationInputTokens": 2102,
+      "webSearchRequests": 0,
+      "costUSD": 0.0170338,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 0,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 2102,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "duration_ms": 608,
+  "permission_denials": []
+}
