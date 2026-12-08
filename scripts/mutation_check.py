@@ -93,6 +93,37 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "    for dep_id in []:",
         "연쇄 무효화 제거",
     ),
+    # M2: 격리와 스냅샷
+    (
+        RUNNER,
+        "        return _Snap(snap.sha)",
+        "        return _Snap(impl.commit_sha or snap.sha)",
+        "에이전트가 보고한 SHA 신뢰",
+    ),
+    (
+        RUNNER,
+        "        if bad:\n            return (",
+        "        if False:\n            return (",
+        "허용 경로 검사 제거",
+    ),
+    (
+        "src/agentflow/git/repo.py",
+        "        if is_dirty(self.repo):\n",
+        "        if False:\n",
+        "미커밋 변경 보호 제거",
+    ),
+    (
+        RUNNER,
+        "            verify_dir = self._export(sha)\n",
+        "            verify_dir = wt.path if wt else None\n",
+        "작업 worktree에서 검사",
+    ),
+    (
+        "src/agentflow/git/repo.py",
+        '    "-c", "core.hooksPath=/dev/null",\n',
+        "",
+        "저장소 hook 실행 허용",
+    ),
 ]
 
 

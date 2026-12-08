@@ -41,6 +41,7 @@ addopts = "-m 'not real_cli'"
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+extend-exclude = ["examples"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "ASYNC", "RUF"]

@@ -63,7 +63,9 @@ class ReviewOutput(_Strict):
 
 class ImplementationOutput(_Strict):
     task_id: str
-    commit_sha: str = Field(min_length=1)
+    commit_sha: str | None = None
+    """에이전트가 보고한 SHA. 작업 공간(worktree)을 쓸 때는 무시하고
+    오케스트레이터가 만든 스냅샷 SHA를 쓴다 (ADR-0009)."""
     summary: str
     changed_files: list[str] = Field(default_factory=lambda: list[str]())
 
@@ -78,6 +80,8 @@ class AgentRequest(_Strict):
     output_schema: dict[str, Any]
     timeout_sec: float = 1200.0
     model: str | None = None
+    workdir: str | None = None
+    """에이전트를 실행할 디렉터리 (구현: 작업 worktree)."""
 
 
 class AgentResultStatus(StrEnum):
@@ -100,5 +104,6 @@ class AgentResult(_Strict):
     model: str | None = None
     cli_version: str | None = None
     usage: dict[str, Any] | None = None
+    log_path: str | None = None
     is_fake: bool
     """FakeAdapter 결과 여부. 보고서와 대시보드에서 실제 실행과 구분하는 데 쓴다 (AC-05.3)."""

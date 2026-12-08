@@ -1,0 +1,194 @@
+"""FastAPI 앱.
+
+API는 오래 걸리는 실행을 블로킹하지 않는다 (실행 API는 M4). 기본 바인딩은 127.0.0.1이다.
+오류 응답은 {"code": ..., "message": ...} 형식으로 통일한다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from agentflow.domain.plan import RequirementSpec
+from agentflow.orchestration.planning import (
+    BaselineImmutableError,
+    approve_baseline,
+    approved_baseline_id,
+    create_baseline,
+    update_requirement_description,
+)
+from agentflow.orchestration.projects import (
+    RegistrationError,
+    RegistrationErrorCode,
+    register_project,
+)
+from agentflow.persistence.schema import Baseline, Project, Requirement
+from agentflow.reporting.progress import NoApprovedBaselineError, compute_progress
+
+DEFAULT_HOST = "127.0.0.1"
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    repo_path: str
+    requirements_path: str
+
+
+class ProjectOut(BaseModel):
+    id: int
+    name: str
+    repo_path: str
+    requirements_path: str | None
+    integration_branch: str
+
+
+class RequirementIn(BaseModel):
+    external_id: str = Field(min_length=1, max_length=50)
+    description: str
+    acceptance_criteria: list[str] = Field(default_factory=lambda: list[str]())
+    depends_on: list[str] = Field(default_factory=lambda: list[str]())
+    weight: int = Field(default=1, gt=0)
+
+
+class BaselineIn(BaseModel):
+    source_text: str
+    requirements: list[RequirementIn] = Field(min_length=1)
+
+
+class RequirementPatch(BaseModel):
+    description: str
+
+
+def _error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+def _project_out(p: Project) -> ProjectOut:
+    return ProjectOut(
+        id=p.id,
+        name=p.name,
+        repo_path=p.repo_path,
+        requirements_path=p.requirements_path,
+        integration_branch=p.integration_branch,
+    )
+
+
+def create_app(sf: sessionmaker[Session]) -> FastAPI:
+    app = FastAPI(title="AgentFlow", version="0.0.1")
+
+    @app.post("/projects", status_code=201)
+    def post_project(body: ProjectIn) -> ProjectOut:
+        try:
+            with sf.begin() as s:
+                return _project_out(
+                    register_project(s, body.name, body.repo_path, body.requirements_path)
+                )
+        except RegistrationError as exc:
+            status = 409 if exc.code is RegistrationErrorCode.DUPLICATE_PROJECT else 400
+            raise _error(status, exc.code.value, str(exc)) from exc
+
+    @app.get("/projects/{project_id}")
+    def get_project(project_id: int) -> ProjectOut:
+        with sf() as s:
+            project = s.get(Project, project_id)
+            if project is None:
+                raise _error(404, "not_found", f"project {project_id} 없음")
+            return _project_out(project)
+
+    @app.post("/projects/{project_id}/baselines", status_code=201)
+    def post_baseline(project_id: int, body: BaselineIn) -> dict[str, Any]:
+        with sf.begin() as s:
+            if s.get(Project, project_id) is None:
+                raise _error(404, "not_found", f"project {project_id} 없음")
+            specs = [RequirementSpec(**r.model_dump()) for r in body.requirements]
+            b = create_baseline(s, project_id, body.source_text, specs)
+            return {
+                "id": b.id,
+                "version": b.version,
+                "status": b.status,
+                "source_hash": b.source_hash,
+            }
+
+    @app.post("/baselines/{baseline_id}/approve")
+    def post_approve(baseline_id: int) -> dict[str, Any]:
+        """멱등: 이미 승인된 기준선을 다시 승인하면 같은 결과를 돌려준다."""
+        with sf.begin() as s:
+            b = s.get(Baseline, baseline_id)
+            if b is None:
+                raise _error(404, "not_found", f"baseline {baseline_id} 없음")
+            if b.status == "approved":
+                return {"id": b.id, "version": b.version, "status": b.status}
+            try:
+                b = approve_baseline(s, baseline_id)
+            except BaselineImmutableError as exc:
+                raise _error(409, "baseline_immutable", str(exc)) from exc
+            return {"id": b.id, "version": b.version, "status": b.status}
+
+    @app.get("/projects/{project_id}/requirements")
+    def get_requirements(project_id: int) -> dict[str, Any]:
+        with sf() as s:
+            bid = approved_baseline_id(s, project_id)
+            if bid is None:
+                raise _error(404, "no_approved_baseline", "승인된 기준선 없음")
+            reqs = s.scalars(
+                select(Requirement)
+                .where(Requirement.baseline_id == bid)
+                .order_by(Requirement.external_id)
+            )
+            return {
+                "baseline_id": bid,
+                "baseline_version": s.get_one(Baseline, bid).version,
+                "requirements": [
+                    {
+                        "id": r.id,
+                        "external_id": r.external_id,
+                        "description": r.description,
+                        "acceptance_criteria": json.loads(r.acceptance_criteria_json),
+                        "depends_on": json.loads(r.depends_on_json),
+                        "weight": r.weight,
+                        "status": r.status,
+                    }
+                    for r in reqs
+                ],
+            }
+
+    @app.patch("/requirements/{requirement_id}")
+    def patch_requirement(requirement_id: int, body: RequirementPatch) -> dict[str, Any]:
+        """AC-02.2 (API 계층): 승인된 기준선의 요구사항 수정은 409."""
+        try:
+            with sf.begin() as s:
+                if s.get(Requirement, requirement_id) is None:
+                    raise _error(404, "not_found", f"requirement {requirement_id} 없음")
+                update_requirement_description(s, requirement_id, body.description)
+                return {"id": requirement_id, "description": body.description}
+        except BaselineImmutableError as exc:
+            raise _error(409, "baseline_immutable", str(exc)) from exc
+
+    @app.get("/projects/{project_id}/progress")
+    def get_progress(project_id: int) -> dict[str, Any]:
+        with sf() as s:
+            try:
+                p = compute_progress(s, project_id)
+            except NoApprovedBaselineError as exc:
+                raise _error(404, "no_approved_baseline", str(exc)) from exc
+            return {
+                "baseline_version": p.baseline_version,
+                "display": p.display,
+                "verified_weight": p.verified_weight,
+                "total_weight": p.total_weight,
+                "fake_verified_weight": p.fake_verified_weight,
+                "task_display": p.task_display,
+            }
+
+    return app
+
+
+def server_host() -> str:
+    """기본은 127.0.0.1. 다른 주소는 환경 변수로 명시해야만 쓴다 (PRD §9.1)."""
+    return os.environ.get("AGENTFLOW_HOST", DEFAULT_HOST)

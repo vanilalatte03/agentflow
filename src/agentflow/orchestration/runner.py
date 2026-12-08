@@ -46,6 +46,7 @@ from agentflow.domain.models import (
     Severity,
 )
 from agentflow.domain.states import TaskEvent, TaskStatus, transition
+from agentflow.git.repo import GitError, Worktree, WorktreeManager, disallowed_paths
 from agentflow.orchestration.planning import (
     approved_baseline_id,
     dependencies_verified,
@@ -53,6 +54,7 @@ from agentflow.orchestration.planning import (
 )
 from agentflow.persistence.schema import (
     Attempt,
+    Baseline,
     Event,
     Integration,
     Requirement,
@@ -89,19 +91,31 @@ class RunnerConfig:
     models: dict[AgentRole, str | None] = field(
         default_factory=lambda: dict[AgentRole, str | None]()
     )
+    workspace: WorktreeManager | None = None
+    """설정하면 작업마다 Git worktree에서 구현하고, 스냅샷 SHA를 오케스트레이터가 만든다 (AF-06)."""
+    allowed_paths: list[str] = field(default_factory=lambda: ["**"])
+    """구현 에이전트가 바꿀 수 있는 경로 (glob). 밖을 바꾸면 그 스냅샷은 실패한다 (AC-06.3)."""
 
     def snapshot(self) -> dict[str, Any]:
         return {
             "checks": [{"name": c.name, "argv": c.argv} for c in self.checks],
             "max_fix_retries": self.max_fix_retries,
             "agent_timeout_sec": self.agent_timeout_sec,
+            "workspace": str(self.workspace.root) if self.workspace else None,
+            "allowed_paths": self.allowed_paths,
         }
+
+
+@dataclass(frozen=True)
+class _Snap:
+    sha: str
 
 
 @dataclass(frozen=True)
 class _TaskContext:
     task_id: int
     key: str
+    baseline_version: int
     title: str
     requirements: list[dict[str, Any]]
 
@@ -180,25 +194,36 @@ class TaskRunner:
                 return status
 
             self._move(run_id, task_id, TaskEvent.START)
+            try:
+                wt = self._prepare_workspace(ctx)
+            except GitError as exc:
+                self._block(run_id, task_id, f"작업 공간 준비 실패: {exc}")
+                return TaskStatus.BLOCKED
+            workdir = str(wt.path) if wt else None
             impl_result, _ = await self._call_agent(
-                run_id, ctx, AgentRole.IMPLEMENTER, self._implementer_prompt(ctx, feedback)
+                run_id,
+                ctx,
+                AgentRole.IMPLEMENTER,
+                self._implementer_prompt(ctx, feedback),
+                workdir=workdir,
             )
             if impl_result.status is AgentResultStatus.BLOCKED:
                 self._block(run_id, task_id, f"구현 에이전트 차단: {impl_result.error}")
                 return TaskStatus.BLOCKED
-            impl = self._parse(impl_result, ImplementationOutput)
-            if isinstance(impl, str) or impl.task_id != ctx.key:
-                reason = impl if isinstance(impl, str) else f"작업 불일치: {impl.task_id}"
-                feedback = [
-                    Finding(severity=Severity.HIGH, description=f"구현 출력 오류: {reason}")
-                ]
-                self._move(run_id, task_id, TaskEvent.IMPLEMENTATION_FAILED, {"reason": reason})
+            snapshot = self._take_snapshot(run_id, ctx, wt, impl_result)
+            if isinstance(snapshot, str):
+                feedback = [Finding(severity=Severity.HIGH, description=snapshot)]
+                self._move(run_id, task_id, TaskEvent.IMPLEMENTATION_FAILED, {"reason": snapshot})
                 continue
-            sha = impl.commit_sha
+            sha = snapshot.sha
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
+            # 리뷰와 검사는 스냅샷 SHA를 풀어 낸 복사본에서 한다 (작업 worktree 오염 방지).
+            verify_dir = self._export(sha)
 
-            decision, env_error = await self._review(run_id, ctx, sha)
+            decision, env_error, reviews_fake = await self._review(
+                run_id, ctx, sha, str(verify_dir) if verify_dir else None
+            )
             if env_error is not None:
                 self._block(run_id, task_id, env_error)
                 return TaskStatus.BLOCKED
@@ -210,7 +235,9 @@ class TaskRunner:
                 continue
             self._move(run_id, task_id, TaskEvent.REVIEWS_PASSED)
 
-            gate = await self._validate(run_id, ctx, sha, impl_result.is_fake)
+            # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
+            is_fake = impl_result.is_fake or reviews_fake
+            gate = await self._validate(run_id, ctx, sha, is_fake, verify_dir)
             if gate == "env_error":
                 self._block(run_id, task_id, "필수 검사 도구 없음")
                 return TaskStatus.BLOCKED
@@ -237,8 +264,61 @@ class TaskRunner:
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
-            self._mark_verified(run_id, ctx, sha, impl_result.is_fake)
+            self._mark_verified(run_id, ctx, sha, is_fake)
             return TaskStatus.VERIFIED
+
+    def _export(self, sha: str) -> Path | None:
+        if self._config.workspace is None:
+            return None
+        return self._config.workspace.export(sha)
+
+    def _prepare_workspace(self, ctx: _TaskContext) -> Worktree | None:
+        if self._config.workspace is None:
+            return None
+        return self._config.workspace.prepare(ctx.key, ctx.baseline_version)
+
+    def _take_snapshot(
+        self, run_id: int, ctx: _TaskContext, wt: Worktree | None, impl_result: AgentResult
+    ) -> _Snap | str:
+        """검증할 스냅샷을 정한다. 실패하면 구현 에이전트에게 돌려줄 사유 문자열을 돌려준다.
+
+        작업 공간이 있으면 에이전트가 보고한 SHA를 쓰지 않고 오케스트레이터가 직접 커밋한다.
+        """
+        impl = self._parse(impl_result, ImplementationOutput)
+        if isinstance(impl, str):
+            return f"구현 출력 오류: {impl}"
+        if impl.task_id != ctx.key:
+            return f"구현 출력 오류: 작업 불일치 {impl.task_id}"
+        workspace = self._config.workspace
+        if wt is None or workspace is None:
+            if not impl.commit_sha:
+                return "구현 출력 오류: 스냅샷 SHA 없음"
+            return _Snap(impl.commit_sha)
+        try:
+            snap = workspace.snapshot(wt, f"AgentFlow {ctx.key} run {run_id}: {impl.summary[:72]}")
+        except GitError as exc:
+            return f"스냅샷 실패: {exc}"
+        if not snap.changed_files:
+            return "변경 없음: 기준 커밋 대비 바뀐 파일이 없다"
+        bad = disallowed_paths(snap.changed_files, self._config.allowed_paths)
+        with self._sf.begin() as s:
+            s.add(
+                Verification(
+                    task_id=ctx.task_id,
+                    requirement_id=None,
+                    baseline_id=s.get_one(Task, ctx.task_id).baseline_id,
+                    commit_sha=snap.sha,
+                    check_type="check:allowed_paths",
+                    status="failed" if bad else "passed",
+                    is_fake=impl_result.is_fake,
+                )
+            )
+        if bad:
+            return (
+                f"허용 경로 밖 변경 (AC-06.3): {bad}. 이 파일들의 변경을 되돌려라. "
+                f"허용 경로: {self._config.allowed_paths}"
+            )
+        return _Snap(snap.sha)
 
     # ------------------------------------------------------------- helpers
     def _load_context(self, task_id: int) -> _TaskContext:
@@ -253,6 +333,7 @@ class TaskRunner:
             return _TaskContext(
                 task_id=task_id,
                 key=task.key,
+                baseline_version=s.get_one(Baseline, task.baseline_id).version,
                 title=task.title,
                 requirements=[
                     {
@@ -314,7 +395,13 @@ class TaskRunner:
             return str(exc)
 
     async def _call_agent(
-        self, run_id: int, ctx: _TaskContext, role: AgentRole, prompt: str
+        self,
+        run_id: int,
+        ctx: _TaskContext,
+        role: AgentRole,
+        prompt: str,
+        *,
+        workdir: str | None = None,
     ) -> tuple[AgentResult, int]:
         """에이전트 1회 호출. (결과, attempt ID)를 돌려준다."""
         adapter = self._adapters[role]
@@ -347,6 +434,8 @@ class TaskRunner:
             output_schema=schema.model_json_schema(),
             timeout_sec=self._config.agent_timeout_sec,
             model=self._config.models.get(role),
+            workdir=workdir,
+            allowed_paths=self._config.allowed_paths if role is AgentRole.IMPLEMENTER else [],
         )
         try:
             result = await asyncio.wait_for(
@@ -386,13 +475,17 @@ class TaskRunner:
         return result, attempt_id
 
     async def _review(
-        self, run_id: int, ctx: _TaskContext, sha: str
-    ) -> tuple[GateDecision, str | None]:
-        """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2)."""
+        self, run_id: int, ctx: _TaskContext, sha: str, workdir: str | None
+    ) -> tuple[GateDecision, str | None, bool]:
+        """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2).
+
+        (판정, 환경 오류 사유, Fake 리뷰 포함 여부)를 돌려준다.
+        리뷰어는 스냅샷 SHA를 풀어 낸 복사본을 읽는다. 실행 전후 해시 비교는 M3 (AC-07.4).
+        """
         prompt = self._reviewer_prompt(ctx, sha)
 
         async def one(role: AgentRole) -> tuple[AgentRole, AgentResult, int]:
-            result, attempt_id = await self._call_agent(run_id, ctx, role, prompt)
+            result, attempt_id = await self._call_agent(run_id, ctx, role, prompt, workdir=workdir)
             return role, result, attempt_id
 
         outcomes = await asyncio.gather(*(one(r) for r in REVIEWER_ROLES))
@@ -428,14 +521,18 @@ class TaskRunner:
                         is_fake=result.is_fake,
                     )
                 )
-        return evaluate_reviews(parsed), env_error
+        any_fake = any(result.is_fake for _role, result, _aid in outcomes)
+        return evaluate_reviews(parsed), env_error, any_fake
 
     async def _validate(
-        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool
+        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool, cwd: Path | None
     ) -> list[Finding] | str | None:
-        """None = 통과, list = 실패 결함, 'env_error' = 도구 없음."""
+        """None = 통과, list = 실패 결함, 'env_error' = 도구 없음.
+
+        작업 공간이 있으면 스냅샷 SHA를 풀어 낸 복사본에서 검사한다.
+        """
         log_dir = self._config.evidence_dir / ctx.key / f"{run_id}-{sha[:12]}"
-        results = await run_checks(self._config.checks, self._config.workdir, log_dir)
+        results = await run_checks(self._config.checks, cwd or self._config.workdir, log_dir)
         with self._sf.begin() as s:
             baseline_id = s.get_one(Task, ctx.task_id).baseline_id
             for r in results:

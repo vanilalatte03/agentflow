@@ -65,6 +65,7 @@ class Project(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(200))
     repo_path: Mapped[str] = mapped_column(Text, unique=True)
+    requirements_path: Mapped[str | None] = mapped_column(Text, default=None)
     integration_branch: Mapped[str] = mapped_column(String(200), default="agentflow/integration")
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
