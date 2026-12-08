@@ -1,0 +1,84 @@
+diff --git a/tests/unit/test_slug.py b/tests/unit/test_slug.py
+new file mode 100644
+index 0000000..1201abc
+--- /dev/null
++++ b/tests/unit/test_slug.py
+@@ -0,0 +1,55 @@
++"""S-01 slugify 단위 테스트."""
++
++import pytest
++
++from textkit.slug import slugify
++
++
++def test_uppercase_ascii_is_lowercased() -> None:
++    """AC-S01.1 영문 대문자는 소문자로 바꾼다."""
++    assert slugify("ABCxyz") == "abcxyz"
++
++
++def test_hangul_digits_letters_kept() -> None:
++    """AC-S01.2 한글 음절(가~힣), 숫자, 영문자는 그대로 둔다."""
++    assert slugify("가힣abc123") == "가힣abc123"
++
++
++@pytest.mark.parametrize(
++    "text",
++    [
++        "ㄱ",  # ㄱ (호환 자모, 음절 아님)
++        "ᄀ",  # ᄀ (초성 자모)
++        "é",  # 비ASCII 라틴 문자
++        "K",  # 켈빈 기호: lower() 하면 ASCII 'k'가 된다
++        "Ａ",  # 전각 A
++        "٣",  # 아랍-인도 숫자 3
++        "_",
++    ],
++)
++def test_other_characters_are_not_kept(text: str) -> None:
++    """AC-S01.2/AC-S01.3 허용 집합 밖 문자는 남기지 않는다."""
++    assert slugify(f"a{text}b") == "a-b"
++
++
++def test_runs_of_other_characters_become_single_hyphen() -> None:
++    """AC-S01.3 공백, 문장부호, 기호의 연속은 하이픈 하나가 된다."""
++    assert slugify("a  ,.!?--\t\n#b") == "a-b"
++    assert slugify("a b-c") == "a-b-c"
++
++
++def test_leading_and_trailing_hyphens_removed() -> None:
++    """AC-S01.4 결과의 앞뒤 하이픈은 제거한다."""
++    assert slugify("--  제목 !! ") == "제목"
++    assert slugify("-a-") == "a"
++
++
++@pytest.mark.parametrize("text", ["", " ", "---", "!@#$%", "ㄱㅏ"])
++def test_empty_result(text: str) -> None:
++    """AC-S01.5 남는 문자가 없으면 빈 문자열을 돌려준다."""
++    assert slugify(text) == ""
++
++
++def test_mixed_example() -> None:
++    """AC-S01.1~AC-S01.4 혼합 입력."""
++    assert slugify("  숏폼 #1 -- AgentFlow v2!! ") == "숏폼-1-agentflow-v2"
+diff --git a/textkit/slug.py b/textkit/slug.py
+index 6493995..a5e7f41 100644
+--- a/textkit/slug.py
++++ b/textkit/slug.py
+@@ -1,5 +1,17 @@
+ """URL용 slug 생성."""
+ 
++import re
++
++# 남길 문자: ASCII 영문자, ASCII 숫자, 한글 음절(가~힣). 그 밖의 연속 구간은 하이픈 하나로 바꾼다.
++_DISALLOWED_RUN = re.compile(r"[^A-Za-z0-9가-힣]+")
++
+ 
+ def slugify(text: str) -> str:
+-    raise NotImplementedError
++    """text를 URL용 slug로 바꾼다 (S-01).
++
++    치환을 먼저 하고 소문자화를 나중에 한다. 이렇게 하면 남은 문자는 ASCII 영숫자와
++    한글 음절뿐이므로, 'K'(켈빈 기호)처럼 lower()로 ASCII가 되는 비영문 문자가
++    영문자로 둔갑하지 않는다.
++    """
++    replaced = _DISALLOWED_RUN.sub("-", text)
++    return replaced.strip("-").lower()

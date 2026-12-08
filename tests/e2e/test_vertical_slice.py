@@ -502,3 +502,20 @@ async def test_cascade_invalidation_drops_progress(
     with sf() as s:
         p = compute_progress(s, seeded.project_id)
     assert p.display == "0.0% (0/3)"
+
+
+async def test_fake_reviews_make_evidence_fake_even_with_real_implementer(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """ADR-0008: 구현이 실제여도 리뷰 하나가 Fake면 그 증거는 Fake다."""
+    seeded = seed(sf)
+    real_impl = NonFakeStubAdapter()
+    fake_reviews = FakeAdapter({A: [review()], B: [review()]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    runner = TaskRunner(sf, {IMPL: real_impl, A: fake_reviews, B: fake_reviews}, config)
+    await runner.run_project(seeded.project_id)
+    with sf() as s:
+        p = compute_progress(s, seeded.project_id)
+        rows = list(s.scalars(select(Verification).where(Verification.check_type != "x")))
+    assert (p.verified_weight, p.fake_verified_weight) == (0, 1)
+    assert all(r.is_fake for r in rows)

@@ -124,6 +124,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "",
         "저장소 hook 실행 허용",
     ),
+    (
+        RUNNER,
+        "            is_fake = impl_result.is_fake or reviews_fake\n",
+        "            is_fake = impl_result.is_fake\n",
+        "리뷰 Fake 여부 무시",
+    ),
 ]
 
 

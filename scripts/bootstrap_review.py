@@ -91,12 +91,14 @@ def requirement_sections(snapshot: Path, ids: list[str]) -> str:
     return "\n\n".join(out)
 
 
-def build_prompt(role: str, sha: str, task_id: str, reqs: str, gate_note: str) -> str:
+def build_prompt(
+    role: str, sha: str, task_id: str, reqs: str, gate_note: str, baseline_version: str
+) -> str:
     return f"""당신은 AgentFlow 프로젝트의 독립 리뷰어({role})다.
 현재 디렉터리는 commit {sha}의 읽기 전용 스냅샷이다.
 다른 리뷰어가 있지만 그 결과는 볼 수 없고, 구현자의 설명도 받지 않는다. 파일을 수정하지 마라.
 
-리뷰 대상 요구사항 (승인된 기준선 v1):
+리뷰 대상 요구사항 (승인된 기준선 v{baseline_version}):
 {reqs}
 
 관련 코드: src/agentflow/ 전체. 관련 테스트: tests/ 전체. 설계 배경: docs/adr/, docs/PRD.md §5~§8.
@@ -166,7 +168,11 @@ def main(label: str, round_name: str, req_ids: list[str]) -> int:
         before = tree_hash(snapshot)
         reqs = requirement_sections(snapshot, req_ids)
         task_id = f"{label}"
-        prompts = {r: build_prompt(r, sha, task_id, reqs, gate_note) for r in FOCUS}
+        version_match = re.search(
+            r"\| baseline_version \| \**(\d+)", (snapshot / "docs/requirements.md").read_text()
+        )
+        version = version_match.group(1) if version_match else "?"
+        prompts = {r: build_prompt(r, sha, task_id, reqs, gate_note, version) for r in FOCUS}
         raw = asyncio.run(run_both(prompts, snapshot))
         after = tree_hash(snapshot)
 
