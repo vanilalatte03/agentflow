@@ -4,13 +4,16 @@
 # 하나라도 실패하면 0이 아닌 코드로 끝난다. 도구가 없으면 실패로 본다 (PRD §7).
 set -u
 OUT_DIR="${1:-runtime/evidence/gate-$(date -u +%Y%m%dT%H%M%SZ)}"
+# 증거 파일을 만들기 전에 작업 트리 상태를 확인한다. 그렇지 않으면 이 스크립트가
+# 만든 증거 파일 때문에 깨끗한 커밋도 dirty로 기록된다.
+DIRTY=$(test -n "$(git status --porcelain 2>/dev/null)" && echo yes || echo no)
 mkdir -p "$OUT_DIR"
 export UV_SYSTEM_CERTS="${UV_SYSTEM_CERTS:-${UV_NATIVE_TLS:-}}"; unset UV_NATIVE_TLS
 SUMMARY="$OUT_DIR/summary.txt"
 {
   echo "date_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "commit=$(git rev-parse --verify -q HEAD || echo none)"
-  echo "dirty=$(test -n "$(git status --porcelain 2>/dev/null)" && echo yes || echo no)"
+  echo "dirty=$DIRTY"
   echo "python=$(uv run -q python --version 2>&1)"
 } > "$SUMMARY"
 overall=0

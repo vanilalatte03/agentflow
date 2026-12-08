@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-from conftest import requirement_specs, seed
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -16,6 +15,7 @@ from agentflow.orchestration.planning import (
 )
 from agentflow.persistence.schema import Requirement, Task, Verification
 from agentflow.reporting.progress import NoApprovedBaselineError, compute_progress
+from conftest import requirement_specs, seed
 
 
 def _verify(s: Session, req: Requirement, task_id: int, *, fake: bool) -> None:
