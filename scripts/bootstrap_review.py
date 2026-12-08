@@ -26,6 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from agentflow.agents.redact import redact
 from agentflow.domain.gate import check_review_identity, evaluate_reviews
 from agentflow.domain.models import AgentRole, ReviewOutput
 
@@ -121,17 +122,25 @@ async def run_reviewer(role: str, prompt: str, cwd: Path) -> dict[str, Any]:
         "--tools", "Read,Grep,Glob", "--permission-mode", "plan",
         "--no-session-persistence", "--max-budget-usd", "5",
     ]  # fmt: skip
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=cwd,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=1200)
-    if proc.returncode != 0:
-        raise SystemExit(f"{role} 실패 exit={proc.returncode}: {err.decode()[-500:]}")
-    return json.loads(out)
+    last_error = ""
+    for attempt in (1, 2):  # 일시적 실패에 한해 한 번만 다시 시도한다
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=1200)
+        if proc.returncode == 0:
+            return json.loads(out)
+        # 실패 원인을 남긴다 (stderr가 비어 있고 stdout에만 원인이 있는 경우가 있었다)
+        last_error = redact(
+            f"exit={proc.returncode} stderr={err.decode()[-400:]} stdout={out.decode()[-800:]}"
+        )
+        print(f"[review] {role} 시도 {attempt} 실패: {last_error}", file=sys.stderr, flush=True)
+        await asyncio.sleep(10)
+    raise RuntimeError(f"{role} 실패: {last_error}")
 
 
 async def run_both(prompts: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
