@@ -130,7 +130,7 @@ def collect(sf: Any, run_id: int, project_id: int, repo: Path, work: Path) -> di
         base = (work / "worktrees" / "v1-T-001.base").read_text().strip()
         costs: list[float] = []
         for a in attempts:
-            usage = json.loads(a.usage_json) if a.usage_json else {}
+            usage: dict[str, Any] = json.loads(a.usage_json) if a.usage_json else {}
             cost = usage.get("estimated_list_cost_usd")
             if isinstance(cost, int | float):
                 costs.append(float(cost))

@@ -51,7 +51,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # 한국어 문자열, 주석 허용
 "tests/**" = ["S101", "ASYNC221", "ASYNC240"]  # 테스트에서는 짧은 블로킹 파일 접근 허용
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = false
