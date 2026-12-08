@@ -1,0 +1,10 @@
+date_utc=2026-12-08T12:30:52Z
+commit=none
+dirty=yes
+python=Python 3.12.3
+pytest exit=1 version="pytest 9.2.0"
+ruff_lint exit=0 version="ruff 0.17.6"
+ruff_format exit=0 version="ruff 0.17.6"
+pyright exit=0 version="pyright 1.1.414"
+bandit exit=0 version="bandit 1.9.4"
+overall=fail

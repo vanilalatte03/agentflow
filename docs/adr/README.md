@@ -1,0 +1,14 @@
+# 아키텍처 결정 기록 (ADR)
+
+각 결정은 `문제 → 선택지 → 선택 이유 → 반례/실패 → 실제 검증 결과 → 배운 점` 순서로 적는다 (PRD §14.2).
+"실제 검증 결과"에는 실행한 것만 적고, 아직 실행하지 않았으면 `미검증`으로 둔다.
+
+| 번호 | 제목 | 상태 | 결정 주체 |
+|---|---|---|---|
+| [0001](0001-evidence-based-progress.md) | 진행률은 검증 증거로만 산정한다 | accepted (PRD 원칙) | 사용자 |
+| [0002](0002-runtime-and-toolchain.md) | Python 3.12 + uv, Pyright strict | accepted | 구현 담당 |
+| [0003](0003-execution-environments.md) | 개발 환경과 장시간 실행 환경의 분리 | proposed | 사용자 승인 필요 |
+| [0004](0004-bootstrap-verification.md) | AgentFlow 개발 기간의 검증 절차 (부트스트랩 문제) | proposed | 사용자 승인 필요 |
+| [0005](0005-cli-invocation-contract.md) | 실제 CLI 호출 계약 | proposed | smoke test 후 확정 |
+
+상태 값: `proposed`(제안), `accepted`(채택), `superseded`(대체됨), `rejected`(기각).

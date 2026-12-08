@@ -1,0 +1,4 @@
+>       assert 1 == 2
+E       assert 1 == 2
+FAILED tests/unit/test_zz_tmp_fail.py::test_intentional_fail - assert 1 == 2
+1 failed, 1 passed in 0.07s

@@ -1,0 +1,97 @@
+# M0 CLI 조사 원본 출력 (토큰·계정 정보 제외)
+date_utc=2026-12-08T12:31:04Z
+## git
+git version 2.43.0
+## python
+Python 3.13.18
+Python 3.12.3
+uv 0.11.32 (x86_64-unknown-linux-gnu)
+## claude
+2.1.339 (Claude Code)
+  "loggedIn": true,
+  "authMethod": "oauth_token",
+  "apiProvider": "firstParty",
+## claude --help (발췌)
+  --allowedTools, --allowed-tools <tools...>
+      Comma or space-separated list of tool names to allow (e.g. "Bash(git *)
+      Edit")
+  --append-system-prompt <prompt>       Add text to the end of the default
+--
+  --disallowedTools, --disallowed-tools <tools...>
+      Comma or space-separated list of tool names to deny (e.g. "Bash(git *)
+      Edit")
+  --effort <level>                      Effort level for the current session
+--
+  --json-schema <schema>                JSON Schema for structured output
+                                        validation (only works with --print).
+                                        Example:
+                                        {"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}
+  --max-budget-usd <amount>             Maximum dollar amount to spend on API
+                                        calls (only works with --print)
+  --mcp-config <configs...>             Load MCP servers from JSON files or
+                                        strings (space-separated)
+  --model <model>                       Model for the current session. Use an
+                                        alias for the latest model (e.g.
+                                        'fable', 'opus', or 'sonnet') or a
+                                        model's full name.
+--
+  --no-session-persistence              Don't save sessions to disk; they can't
+                                        be resumed (only works with --print)
+  --output-format <format>              Output format (only works with --print):
+                                        "text" (default), "json" (single
+                                        result), or "stream-json" (realtime
+                                        streaming) (choices: "text", "json",
+--
+  --permission-mode <mode>              Permission mode to use for the session
+                                        (choices: "acceptEdits", "auto",
+                                        "bypassPermissions", "manual",
+                                        "dontAsk", "plan")
+--
+  -p, --print                           Print response and exit (useful for
+                                        pipes). Note: The workspace trust dialog
+                                        is skipped when Claude is run in
+                                        non-interactive mode (via -p, or when
+--
+  --tools <tools...>                    Built-in tools to make available: "" for
+                                        none, "default" for the default set, or
+                                        tool names (e.g. "Bash,Edit,Read")
+  --verbose                             Override the verbose setting
+## codex (scratchpad 임시 설치, 전역 미설치)
+codex-cli 0.174.0
+Not logged in
+## codex exec --help (발췌)
+  -s, --sandbox <SANDBOX_MODE>
+          Select the sandbox policy to use when executing model-generated shell commands
+          
+--
+  -C, --cd <DIR>
+          Tell the agent to use the specified directory as its working root
+
+--
+      --skip-git-repo-check
+          Allow running Codex outside a Git repository
+
+--
+          Persists even with --ephemeral. Does not override an explicitly untrusted project
+
+      --ephemeral
+          Run without persisting session files to disk
+
+--
+      --output-schema <FILE>
+          Path to a JSON Schema file describing the model's final response shape
+
+--
+      --json
+          Print events to stdout as JSONL
+
+  -o, --output-last-message <FILE>
+          Specifies file where the last message from the agent should be written
+
+## gh
+gh version 2.89.0 (2026-03-26)
+  X Failed to log in to github.com using token (env token)
+  - The token in GH_TOKEN is invalid.
+## host
+4
+Mem:            15Gi       386Mi        14Gi        13Mi       1.2Gi        15Gi

@@ -1,0 +1,43 @@
+# AgentFlow
+
+요구사항 기반 멀티 에이전트 자율 개발 오케스트레이터 (입사 전 학습용 개인 프로젝트, MVP 개발 중).
+
+사용자가 기획서와 대상 Git 저장소를 지정하면, 요구사항을 작업으로 나누고 구현 → 독립 리뷰 2개 → 자동 검증 → 수정을 반복하며, 에이전트의 자기 평가가 아니라 **검증 증거**로 진행률을 산정한다.
+
+## 현재 상태
+
+| 항목 | 상태 |
+|---|---|
+| 단계 | M0 (환경 점검·기준선) 완료 보고, 사용자 결정 대기 |
+| 기준선 | v1 proposed (미승인) |
+| 검증 진행률 | 산정 보류 (기준선 미승인), 참고값 0% (0/15) |
+| 실행 가능한 기능 | 아직 없음. 품질 게이트 스크립트만 동작 |
+
+자세한 내용은 [`docs/traceability.md`](docs/traceability.md).
+
+## 문서 안내
+
+| 문서 | 내용 |
+|---|---|
+| [`docs/PRD.md`](docs/PRD.md) | 최초 기획서 원본 |
+| [`docs/environment-report.md`](docs/environment-report.md) | M0 실행 환경 조사 결과와 기획서와의 충돌 |
+| [`docs/requirements.md`](docs/requirements.md) | MVP 기준선 AF-01~15와 세분화된 수용 기준 |
+| [`docs/traceability.md`](docs/traceability.md) | 요구사항-테스트-증거 추적표, 진행률 |
+| [`docs/implementation-plan.md`](docs/implementation-plan.md) | 마일스톤 계획, 첫 수직 슬라이스 제안, 사용자 결정 목록 |
+| [`docs/adr/`](docs/adr/) | 설계 결정 기록 |
+| [`docs/learning-log.md`](docs/learning-log.md) | 학습 개념 목록과 단계별 학습 기록 |
+| [`CLAUDE.md`](CLAUDE.md) | 구현 에이전트 작업 원칙 |
+
+## 개발 환경
+
+```bash
+uv sync --python 3.12
+./scripts/quality_gate.sh
+```
+
+## 제한 사항 (MVP)
+
+- Git worktree는 변경 추적을 위한 분리일 뿐 보안 샌드박스가 아니다.
+- 원격 push, 운영 배포, 자동 병합은 하지 않는다.
+- 장시간 실행은 호스트가 켜져 있고 인증·구독 한도가 유지될 때만 가능하다. 절전 중 실행을 가정하지 않는다.
+- AI가 만든 코드의 무결성을 보장하지 않는다. 진행률 100%는 합의한 수용 기준 충족을 뜻할 뿐이다.

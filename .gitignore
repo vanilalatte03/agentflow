@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# 실행 산출물: DB, 로그, 증거는 Git에서 제외 (PRD §11)
+runtime/
+
+# 비밀값
+.env
+.env.*
+!.env.example
