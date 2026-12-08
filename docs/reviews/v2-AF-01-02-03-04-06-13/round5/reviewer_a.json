@@ -1,0 +1,108 @@
+{
+  "_meta": {
+    "commit_sha": "c7287829459d1654357890ac6afe8ceb72a1b076",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 19,
+    "duration_ms": 187517,
+    "estimated_list_cost_usd": 1.1916167999999998,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "c7287829459d1654357890ac6afe8ceb72a1b076",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 853,
+        "description": "AC-03.4 says every downstream task goes back to pending, but invalidate_task leaves in-flight downstream tasks (RUNNING, REVIEWING, VALIDATING, INTEGRATING) untouched. It relies on the live runner to re-check dependencies later (runner.py:289, 425, 455, 683). If the runner process has died (K8: no lease recovery), such a task never reaches pending. If a second run_project process re-verifies the predecessor before the first runner reaches its dependency check, dependencies_verified() (planning.py:178) passes on current status alone. The downstream task is then VERIFIED without ever going back to pending, even though its work was built on the invalidated premise. Under the M1 single-runner model the end result is still correct, so I did not mark this as an AC violation, but the guarantee depends on that model. INTEGRATING already has a DEPENDENCY_INVALIDATED transition (states.py:70) that invalidate_task does not use.",
+        "evidence": "runner.py:853 comment: '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.' Only VERIFIED, RETRY_WAIT and BLOCKED are handled at 841-852. Nothing stops two run_project calls running at once on the same project.",
+        "suggested_test": "Commit B (depends on A) in REVIEWING with no runner, then call invalidate_task(A). Check B's status, or record an 'invalidated generation' on B. Separately, simulate re-verifying A before B's gate check and assert that B cannot reach VERIFIED without going through pending.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 427,
+        "description": "Invalidation resets the retry budget inconsistently. invalidate_task resets retry_count=0 for downstream tasks in RETRY_WAIT or BLOCKED (runner.py:851). The in-flight paths keep retry_count when they move a task to PENDING because a predecessor was invalidated: _retry_or_block (427-435), _block (455-463), the post-GATE_PASSED check (289-298) and _mark_verified (683-692). Example: a task that had already used up its retries is invalidated mid-run. When it runs again, its first failure hits retry_count >= max and it goes straight to BLOCKED with the wrong reason (K2 reproduced on this path).",
+        "evidence": "The retry_count reset appears only at runner.py:851 (invalidate_task) and planning.py:200 (unblock_task). None of the four DEPENDENCY_INVALIDATED paths in TaskRunner reset it.",
+        "suggested_test": "Set max_fix_retries=1. After 1 retry, invalidate the predecessor while the task is in flight so it goes to PENDING. Re-verify the predecessor, then fail once. Assert the task goes to RETRY_WAIT→READY, not BLOCKED.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 263,
+        "description": "user_repo_state compares only the user repo's HEAD and `git status`. A linked worktree shares the user repo's common .git directory (config, hooks, refs). The implementer agent can, without detection, run `git config core.fsmonitor ...` or `git config core.hooksPath ...`, write `.git/hooks/*`, or move branches other than HEAD (`git branch -f main`). AgentFlow's own git calls override only core.hooksPath (repo.py:71), so a core.fsmonitor command also runs during AgentFlow's next `git status` (is_dirty/user_repo_state). The user's own git runs a planted hook. PRD treats worktrees as non-security boundaries, but this is a gap in AC-06.2's intent to protect user files.",
+        "evidence": "repo.py:263-267 compares only (HEAD, porcelain status). run_git env/args do not set core.fsmonitor=false.",
+        "suggested_test": "Have the fake implementer run `git config core.fsmonitor <cmd>` in the worktree, or write `.git/hooks/pre-commit` in the common dir. Assert the run is blocked, or that AgentFlow's git calls do not execute it (add `-c core.fsmonitor=false`, and before/after hashes of config, hooks and packed-refs).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 188,
+        "description": "When prepare() reuses an existing worktree, it skips the dirty check (192). It also reuses the same branch and base SHA from before the predecessor was invalidated. If a task is re-run after invalidation with no changes, its HEAD stays at the old verified SHA. _integrate (runner.py:652-658) then sees an existing Integration marker, skips integration and treats it as success. Re-review and re-validation do run, so this is not wrong today, but once M4 real integration lands, a stale base could pass.",
+        "evidence": "repo.py:188-191 reuse path; runner.py:652-671 Integration marker check.",
+        "suggested_test": "After verify, then invalidate, then re-run with no changes: assert integration is actually re-attempted, or that the base is recomputed.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/domain/plan.py",
+        "line": 27,
+        "description": "The task key regex accepts names that are not valid git branch names, such as 'x.lock' or 'a.' (trailing dot). prepare() then fails at `worktree add` and the task goes to BLOCKED. Plan validation should reject these up front (or use `git check-ref-format`).",
+        "evidence": "_KEY = [A-Za-z0-9][A-Za-z0-9._-]{0,63}; branch = agentflow/v{n}/{key} (repo.py:185).",
+        "suggested_test": "validate_plan([TaskSpec(key='a.lock', ...)]) raises PlanValidationError.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/orchestration/planning.py",
+        "line": 114,
+        "description": "Draft requirements can be edited or deleted after creation (update_requirement_description, delete_requirement), but source_hash is not recomputed and no change history is kept. As a result, the content of an approved baseline can differ from the document identified by source_hash. This does not violate AC-02.3, but it weakens the traceability that source_hash provides.",
+        "evidence": "planning.py:114-139 does not touch baseline.source_hash.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-13",
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 60,
+        "description": "In floor_percent_display, the docstring comes after the if-return statement, so it is just a string expression, not the function's docstring. This has no effect on behaviour.",
+        "evidence": "progress.py:59-62",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/api/app.py",
+        "line": 150,
+        "description": "API write transactions use SQLite's deferred BEGIN with busy_timeout=5000. Under contention longer than 5 seconds, an OperationalError ('database is locked') is raised. It is not converted to the {code, message} format and comes back as a 500.",
+        "evidence": "db.py:24 busy_timeout; app.py only catches IntegrityError.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

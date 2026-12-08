@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "c7287829459d1654357890ac6afe8ceb72a1b076",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 32,
+    "duration_ms": 106518,
+    "estimated_list_cost_usd": 1.3517976,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "c7287829459d1654357890ac6afe8ceb72a1b076",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 425,
+        "description": "AC-03.4 무효화 경로마다 후속 작업의 재시도 예산 처리가 다르다. invalidate_task는 RETRY_WAIT/BLOCKED 후속 작업을 pending으로 보내면서 retry_count를 0으로 되돌린다. 근거로 '전제가 바뀌었으므로 예산을 새로 준다'고 적혀 있다. 반면 실행 루프의 _retry_or_block, _block, 통합 직전 확인 경로는 같은 상황(선행 무효화)에서 pending으로 보내지만 retry_count를 그대로 둔다. 그래서 한도(예: 3)에 닿은 채 pending이 된 작업은 선행이 다시 verified가 되어 재실행될 때 한 번만 실패해도 곧바로 BLOCKED가 된다. 같은 사건인데 결과가 어느 경로를 탔는지에 따라 달라진다. AC 문구('pending으로 되돌린다')는 충족하므로 AC 위반은 아니다.",
+        "evidence": "runner.py:851 `dep.retry_count = 0` (invalidate_task) vs runner.py:425-435 (_retry_or_block: DEPENDENCY_INVALIDATED 후 retry_count 유지). 테스트 tests/integration/test_review_round1_fixes.py:179는 retry_count == 3 유지를 기대값으로 고정한다.",
+        "suggested_test": "선행 무효화 → 후속 작업 RETRY_WAIT(retry_count=max) → run_task로 pending → 선행 재검증 → 후속 첫 실패 시 BLOCKED가 아니라 RETRY_WAIT로 가는지 확인. invalidate_task 경로와 결과가 같은지 비교.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 853,
+        "description": "invalidate_task는 RUNNING/REVIEWING/VALIDATING/INTEGRATING 상태의 후속 작업을 즉시 pending으로 바꾸지 않는다. 실행 루프가 다음 상태 전이 지점(_retry_or_block, _block, 통합 전 확인, _mark_verified)에서 바꿔 주기를 기대한다. 실행 루프가 살아 있으면 모든 출구가 막혀 있고 tests/integration/test_review_round1_fixes.py:63, 183이 이를 검증한다. 다만 lease 만료나 크래시 복구가 없다고 명시돼 있다(runner.py:12). 그래서 프로세스가 죽으면 무효화된 선행 작업의 후속 작업이 실행 중 상태로 남고, '모든 후속 작업을 pending으로'가 성립하지 않는 창이 생긴다. AF-10(M4) 범위와 겹쳐 AC 위반으로 단정하지는 않는다.",
+        "evidence": "runner.py:853 주석 '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다'; runner.py:12 'lease 만료 처리 없음'",
+        "suggested_test": "후속 작업을 RUNNING으로 둔 채 프로세스(실행 루프)가 없는 상태에서 선행을 invalidate_task 한 뒤 상태를 확인. 기대 동작(즉시 pending 또는 복구 시 pending)을 ADR에 명시.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 251,
+        "description": "승인된 기준선 요구사항을 보호하는 불변 트리거의 UPDATE OF 열 목록에 기본키 id가 빠져 있다. 작업 매핑(task_requirements FK)이 없는 승인 요구사항이면 raw SQL `UPDATE requirements SET id = ...`가 성공한다. 이 id는 API가 외부에 노출하는 식별자다. 실질 위험은 작다.",
+        "evidence": "schema.py:250-252 `BEFORE UPDATE OF baseline_id, external_id, description, acceptance_criteria_json, depends_on_json, weight ON requirements`",
+        "suggested_test": "승인된 기준선(작업 매핑 없음)에서 `UPDATE requirements SET id = id + 1000`이 baseline_immutable로 거절되는지.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 62,
+        "description": "floor_percent_display의 설명 문자열이 if 문 뒤에 있어 docstring이 아니라 실행되지 않는 표현식이 됐다. 동작에는 영향이 없다.",
+        "evidence": "progress.py:59-63: `if denominator <= 0: return ...` 다음 줄에 문자열 리터럴",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 57,
+        "description": "run_git은 os.environ을 그대로 물려준다. 그래서 GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE이 설정된 환경(예: git hook 안에서 실행)에서는 git_toplevel, is_dirty, user_repo_state가 대상 저장소가 아닌 다른 저장소를 볼 수 있다. 등록 정규화(AF-01)와 dirty 차단(AF-06)의 판정이 틀어질 수 있다. 확인된 재현은 없으며 코드 읽기로 추론한 것이다.",
+        "evidence": "repo.py:57 `env = {**os.environ, \"GIT_TERMINAL_PROMPT\": \"0\", \"LC_ALL\": \"C\"}`",
+        "suggested_test": "GIT_DIR을 다른 저장소로 설정한 채 register_project/WorktreeManager.prepare를 호출해 결과가 대상 저장소 기준인지 확인.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 809,
+        "description": "downstream_task_ids가 프로젝트나 기준선으로 거르지 않고 DB의 모든 task_dependencies를 읽는다. 작업 ID가 전역이라 정확성 문제는 없지만, 프로젝트가 늘면 무효화 비용이 DB 전체 크기에 비례한다.",
+        "evidence": "runner.py:809 `for dep in session.scalars(select(TaskDependency))`",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
