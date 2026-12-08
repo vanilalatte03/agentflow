@@ -1,0 +1,108 @@
+{
+  "_meta": {
+    "commit_sha": "9a7ee40abbed5c4851e2af0187a9b16db92deec5",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 17,
+    "duration_ms": 149668,
+    "estimated_list_cost_usd": 0.9562982,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "9a7ee40abbed5c4851e2af0187a9b16db92deec5",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 400,
+        "description": "동시 무효화와 경쟁하면 IllegalTransitionError로 실행 루프가 죽는다. run_task는 별도 세션에서 상태를 읽고(_status, 196행) 나서 새 트랜잭션에서 _retry_or_block을 부르는데, _retry_or_block은 상태를 다시 확인하지 않는다. 그 사이 invalidate_task(818-823행)가 RETRY_WAIT인 후속 작업을 PENDING으로 바꾸면, 404행 apply_event(PENDING, DEPENDENCY_INVALIDATED)나 419행 apply_event(PENDING, RETRY)가 표에 없는 전이라서 예외가 난다. READY에서도 같은 틈이 있다. _next_ready가 READY를 고른 뒤 refresh_readiness(planning.py:205)가 PENDING으로 돌리면 202행 _move(START)가 예외를 낸다. 예외는 run_project 밖으로 나가므로 _finish_run이 실행되지 않고 Run이 'running'으로 남는다. 현재 invalidate_task를 부르는 운영 코드는 없고 테스트에서만 부르므로 실제 영향은 제한적이다. 그래도 runner의 주석(281-290, 402-412행)은 실행 중 무효화를 처리한다고 주장한다.",
+        "evidence": "runner.py:196-198 (_status 다음 _retry_or_block), 400-419 (현재 상태 재확인 없이 apply_event 호출), 202 (_move START), states.py:55-77 (PENDING에서 RETRY와 DEPENDENCY_INVALIDATED 전이 없음)",
+        "suggested_test": "RETRY_WAIT 작업을 만든다. 첫 _status 호출 직후 다른 세션에서 invalidate_task(선행)를 커밋하도록 끼워 넣은 뒤 run_task가 예외 없이 PENDING을 돌려주는지 확인한다. READY와 START 사이 경쟁도 같은 방식으로 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 824,
+        "description": "AC-03.4는 '모든 후속 작업을 pending으로 되돌린다'고 요구한다. 그런데 invalidate_task는 RUNNING, REVIEWING, VALIDATING, INTEGRATING인 후속 작업을 그대로 두고 실행 루프의 나중 확인에 맡긴다. 살아 있는 runner라면 결국 PENDING에 도달한다. 하지만 프로세스가 죽어 작업이 RUNNING 등에 고아로 남은 경우에는 lease 만료 처리가 없다(runner.py:12 'lease 만료 처리 없음'). refresh_readiness(planning.py:199-206)도 PENDING과 READY만 다룬다. 그래서 이 후속 작업은 무효화 뒤에도 pending이 되지 않는다. 고아 작업은 AF-04/AF-10 영역이기도 해서 AC 위반으로 단정하지는 않는다.",
+        "evidence": "runner.py:815-824 (VERIFIED, RETRY_WAIT, BLOCKED만 처리), planning.py:203-206",
+        "suggested_test": "후속 작업을 RUNNING으로 커밋해 둔 채(실행 루프 없음) 선행 작업에 invalidate_task를 호출한다. 그 뒤 후속 작업의 상태와, 재시작 후 run_project가 그 작업을 어떻게 다루는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 818,
+        "description": "재시도 한도를 다 써서 BLOCKED가 된 후속 작업이 선행 작업 무효화로 PENDING이 될 때 retry_count를 초기화하지 않는다(821-822행에서 blocked_reason만 지운다). 이 작업이 다시 실행되면 첫 실패에서 _retry_or_block(413행)이 곧바로 RETRY_EXHAUSTED로 BLOCKED를 만든다. 선행 작업이 바뀌어 다시 확인해야 하는 작업이 재시도 기회 없이 차단된다. unblock_task(planning.py:170)는 예산을 다시 주는데 이 경로는 그렇지 않아서 서로 일관되지 않다.",
+        "evidence": "runner.py:818-823, 413-416; planning.py:170",
+        "suggested_test": "retry_count=max_fix_retries인 BLOCKED 후속 작업을 무효화로 PENDING으로 만든 뒤, 리뷰 실패 1회로 즉시 BLOCKED가 되는지 확인한다(기대 동작을 정하는 테스트).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/api/app.py",
+        "line": 95,
+        "description": "요구사항 문서가 UTF-8이 아니면 read_text가 UnicodeDecodeError를 낸다. 이 예외는 ValueError의 하위 클래스라서 'except OSError'(96행)에 잡히지 않고, POST /projects/{id}/baselines가 4xx 오류 코드 대신 500을 돌려준다. 또 read_text는 텍스트 모드라 CRLF를 LF로 바꾼다. 그래서 source_hash는 원본 파일 바이트의 해시가 아니라 줄바꿈을 정규화한 텍스트의 해시다. 줄바꿈만 다른 두 문서가 같은 해시를 갖고, 외부에서 sha256sum으로 대조하면 일치하지 않는다. AC-02.3의 '원본 문서 해시'를 어떻게 해석하느냐에 따라 문제가 된다(확신 낮음).",
+        "evidence": "app.py:94-99 (except OSError만 처리), planning.py:53 (source_text.encode()로 해시)",
+        "suggested_test": "Latin-1 바이트가 들어간 요구사항 문서로 기준선 생성 API를 호출해 4xx와 오류 코드가 나오는지 확인한다. CRLF 문서의 source_hash가 sha256(파일 바이트)와 같은지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 291,
+        "description": "통합 직전 선행 확인(281행)과 _mark_verified의 잠금 뒤 재확인(660행) 사이에 _integrate(291행)가 실행된다. 그 사이 선행 작업이 무효화되면 작업은 PENDING으로 돌아간다. 하지만 통합(M2 이후에는 실제 병합)과 Integration 마커는 이미 기록된 뒤라서, 무효화된 전제 위의 코드가 통합 브랜치에 남을 수 있다. M1의 MarkerOnlyIntegrator에서는 영향이 없다.",
+        "evidence": "runner.py:281-295, 638-647, 658-669",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 52,
+        "description": "requirements_path에 NUL 문자 같은 잘못된 경로가 오면 Path.resolve()와 realpath가 ValueError를 낼 수 있다. 이 경우 RegistrationError가 아니라 500으로 끝날 가능성이 있다(Python 3.12 동작을 직접 확인하지 않았다. 확신 낮음). 상대 requirements_path는 사용자가 준 하위 디렉터리가 아니라 저장소 최상위를 기준으로 해석하는데(51행), 이 점은 문서화되어 있지 않다.",
+        "evidence": "projects.py:49-52",
+        "suggested_test": "requirements_path='docs/\\x00x'로 POST /projects를 호출해 4xx와 오류 코드가 나오는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 175,
+        "description": "worktree를 재사용하는 경로(175-178행)는 사용자 저장소의 dirty 검사를 건너뛴다. 구현은 별도 worktree에서 하고 runner가 전후 user_repo_state를 비교하므로 사용자 파일이 손상되지는 않는다. 다만 WorktreeManager.root가 대상 저장소 안이면 사용자 저장소를 오염시키는데, 이를 막는 검사가 없다. 설정 실수를 막는 방어가 없다는 개선 사항이다.",
+        "evidence": "repo.py:162-178",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-13",
+        "file": "src/agentflow/reporting/progress.py",
+        "line": 106,
+        "description": "compute_progress는 명시적 읽기 트랜잭션 없이 여러 SELECT를 실행한다. pysqlite의 기존 방식에서는 SELECT만으로 BEGIN이 나가지 않으므로, 동시 갱신 중에는 분모와 분자를 서로 다른 스냅샷에서 읽을 수 있다. 분자 조건이 보수적이라 100%가 조기에 나올 가능성은 낮지만, 일시적으로 일관되지 않은 수치가 나올 수 있다(확신 중간).",
+        "evidence": "progress.py:107-130, api/app.py:218 (sf()로 트랜잭션 없이 호출)",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

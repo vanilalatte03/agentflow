@@ -56,12 +56,12 @@ def schema_version() -> int:
 
 
 def _ddl_listeners(table: Any) -> list[DDL]:
-    found: list[DDL] = []
-    for fn in table.dispatch.after_create:
-        target = getattr(fn, "__self__", None)
-        if isinstance(target, DDL):
-            found.append(target)
-    return found
+    """테이블의 after_create에 등록된 트리거 DDL.
+
+    처음 구현은 리스너의 __self__를 찾아 트리거를 하나도 찾지 못했다 (지문에서 트리거가 빠짐).
+    v2 리뷰 3회차 리뷰 B의 지적으로 확인. DDL 객체가 리스너로 직접 등록된다.
+    """
+    return [fn for fn in table.dispatch.after_create if isinstance(fn, DDL)]
 
 
 def init_db(engine: Engine) -> None:

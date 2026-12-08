@@ -198,8 +198,9 @@ class TaskRunner:
                 status = self._retry_or_block(run_id, task_id)
             if status is not TaskStatus.READY:
                 return status
-
-            self._move(run_id, task_id, TaskEvent.START)
+            claimed = self._claim(run_id, task_id)
+            if claimed is not TaskStatus.RUNNING:
+                return claimed  # 그 사이 다른 세션이 상태를 바꿨다 (예: 선행 무효화)
             try:
                 wt = self._prepare_workspace(ctx)
             except GitError as exc:
@@ -388,6 +389,18 @@ class TaskRunner:
         with self._sf.begin() as s:
             return apply_event(s, run_id, task_id, event, payload)
 
+    def _claim(self, run_id: int, task_id: int) -> TaskStatus:
+        """READY인 작업을 같은 트랜잭션 안에서 다시 확인하고 RUNNING으로 바꾼다.
+
+        상태를 읽은 뒤 다른 세션이 바꿨으면 예외 대신 현재 상태를 돌려준다 (v2 리뷰 3회차).
+        """
+        with self._sf.begin() as s:
+            s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
+            current = TaskStatus(s.get_one(Task, task_id).status)
+            if current is not TaskStatus.READY:
+                return current
+            return apply_event(s, run_id, task_id, TaskEvent.START)
+
     def _dependencies_still_verified(self, task_id: int) -> bool:
         with self._sf() as s:
             return dependencies_verified(s, task_id)
@@ -398,7 +411,10 @@ class TaskRunner:
         선행 확인, 카운터, 상태 전이, 요구사항 상태를 한 트랜잭션으로 묶는다.
         """
         with self._sf.begin() as s:
+            s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
             task = s.get_one(Task, task_id)
+            if task.status != TaskStatus.RETRY_WAIT.value:
+                return TaskStatus(task.status)  # 그 사이 다른 세션이 바꿨다 (v2 리뷰 3회차)
             if not dependencies_verified(s, task_id):
                 # 선행 작업이 무효화되었다. 재시도 예산을 쓰지 않고 PENDING으로 (AC-03.4 v2).
                 apply_event(
@@ -818,8 +834,11 @@ def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
         elif dep.status in (TaskStatus.RETRY_WAIT.value, TaskStatus.BLOCKED.value):
             # 기준선 v2 AC-03.4: 모든 후속 작업을 pending으로. 차단 사유는 이벤트에 남긴다.
             cause["previous_blocked_reason"] = dep.blocked_reason
+            cause["previous_retry_count"] = dep.retry_count
             apply_event(session, None, dep_id, TaskEvent.DEPENDENCY_INVALIDATED, cause)
             dep.blocked_reason = None
+            # 전제가 바뀌었으므로 재시도 예산을 새로 준다 (unblock_task와 일관, v2 리뷰 3회차)
+            dep.retry_count = 0
             invalidated.append(dep_id)
         # 실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.
     for tid in invalidated:

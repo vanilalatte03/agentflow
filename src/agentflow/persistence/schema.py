@@ -287,6 +287,15 @@ _TRIGGERS = [
     BEGIN SELECT RAISE(ABORT, 'baseline_immutable'); END;
     """,
     """
+    CREATE TRIGGER trg_baseline_version_forward
+    BEFORE UPDATE OF status ON baselines
+    WHEN NEW.status = 'approved' AND OLD.status = 'draft' AND EXISTS (
+        SELECT 1 FROM baselines b
+        WHERE b.project_id = NEW.project_id AND b.status != 'draft' AND b.version >= NEW.version
+    )
+    BEGIN SELECT RAISE(ABORT, 'baseline_version_backward'); END;
+    """,
+    """
     CREATE TRIGGER trg_baseline_content_immutable
     BEFORE UPDATE OF project_id, version, source_hash ON baselines
     WHEN OLD.status != 'draft'

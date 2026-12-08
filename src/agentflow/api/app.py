@@ -11,7 +11,10 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -83,8 +86,12 @@ def _project_out(p: Project) -> ProjectOut:
     )
 
 
-def _source_text(project: Project, given: str | None) -> str:
-    """AC-02.3: source_hash는 등록된 요구사항 문서의 실제 내용으로 계산한다 (v2 리뷰 2회차 지적)."""
+def _source_text(project: Project, given: str | None) -> str | bytes:
+    """AC-02.3: source_hash는 등록된 요구사항 문서의 바이트 그대로 계산한다.
+
+    텍스트로 읽으면 CRLF가 LF로 바뀌어 외부 sha256sum과 맞지 않고, UTF-8이 아니면 실패한다
+    (v2 리뷰 3회차). 비교도 바이트로 한다.
+    """
     if project.requirements_path is None:
         if given is None:
             raise _error(
@@ -92,18 +99,32 @@ def _source_text(project: Project, given: str | None) -> str:
             )
         return given
     try:
-        actual = Path(project.requirements_path).read_text(encoding="utf-8")
+        actual = Path(project.requirements_path).read_bytes()
     except OSError as exc:
         raise _error(
             409, "requirements_unreadable", f"요구사항 문서를 읽을 수 없음: {exc}"
         ) from exc
-    if given is not None and given != actual:
+    if given is not None and given.encode("utf-8") != actual:
         raise _error(400, "source_mismatch", "source_text가 등록된 요구사항 문서와 다름")
     return actual
 
 
 def create_app(sf: sessionmaker[Session]) -> FastAPI:
     app = FastAPI(title="AgentFlow", version="0.0.1")
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_req: Request, exc: RequestValidationError) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        """입력 검증 실패도 {code, message} 형식으로 돌려준다 (v2 리뷰 3회차)."""
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": {
+                    "code": "invalid_request",
+                    "message": "요청 형식 오류",
+                    "errors": jsonable_encoder(exc.errors()),
+                }
+            },
+        )
 
     @app.post("/projects", status_code=201)
     def post_project(body: ProjectIn) -> ProjectOut:

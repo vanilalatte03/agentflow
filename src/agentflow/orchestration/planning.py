@@ -27,7 +27,10 @@ class BaselineImmutableError(Exception):
 
 
 def create_baseline(
-    session: Session, project_id: int, source_text: str, requirements: Sequence[RequirementSpec]
+    session: Session,
+    project_id: int,
+    source_text: str | bytes,
+    requirements: Sequence[RequirementSpec],
 ) -> Baseline:
     """새 draft 기준선을 만든다. 버전은 프로젝트 안에서 1씩 증가한다 (AC-02.3)."""
     if not requirements:
@@ -50,7 +53,9 @@ def create_baseline(
     baseline = Baseline(
         project_id=project_id,
         version=(last or 0) + 1,
-        source_hash=hashlib.sha256(source_text.encode()).hexdigest(),
+        source_hash=hashlib.sha256(
+            source_text if isinstance(source_text, bytes) else source_text.encode()
+        ).hexdigest(),
         status="draft",
     )
     session.add(baseline)
@@ -75,6 +80,16 @@ def approve_baseline(session: Session, baseline_id: int) -> Baseline:
     baseline = session.get_one(Baseline, baseline_id)
     if baseline.status != "draft":
         raise BaselineImmutableError(f"기준선 {baseline_id}은(는) 이미 {baseline.status}")
+    newest = session.scalars(
+        select(Baseline.version)
+        .where(Baseline.project_id == baseline.project_id, Baseline.status != "draft")
+        .order_by(Baseline.version.desc())
+    ).first()
+    if newest is not None and baseline.version <= newest:
+        # 활성 기준선이 낮은 버전으로 되돌아가지 않게 한다 (AC-02.3, v2 리뷰 3회차)
+        raise BaselineImmutableError(
+            f"v{baseline.version}은(는) 이미 승인된 v{newest}보다 새롭지 않아 승인할 수 없음"
+        )
     for old in session.scalars(
         select(Baseline).where(
             Baseline.project_id == baseline.project_id, Baseline.status == "approved"

@@ -162,6 +162,9 @@ class WorktreeManager:
     def __init__(self, repo: Path, root: Path) -> None:
         self.repo = repo.resolve()
         self.root = root.resolve()
+        if self.root == self.repo or self.root.is_relative_to(self.repo):
+            # 작업 공간을 사용자 저장소 안에 두면 사용자 작업 트리를 오염시킨다 (v2 리뷰 3회차)
+            raise GitError(f"작업 공간 루트는 대상 저장소 밖이어야 함: {self.root}")
 
     def prepare(self, task_key: str, baseline_version: int) -> Worktree:
         """작업 worktree를 만든다. 이미 있으면 재사용한다 (재시도는 이전 변경 위에서 이어간다).

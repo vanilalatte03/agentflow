@@ -147,7 +147,14 @@ def test_invalidation_sends_blocked_and_retry_wait_descendants_to_pending(
             )
         ).one()
         assert json.loads(t2_event.payload_json)["previous_blocked_reason"] == "인증 만료"
-        assert s.get_one(Task, t3).retry_count == 1  # 예산은 줄지 않는다
+        # v2 리뷰 3회차: 전제가 바뀌었으므로 예산을 새로 준다. 이전 값은 이벤트에 남는다.
+        assert s.get_one(Task, t3).retry_count == 0
+        t3_event = s.scalars(
+            select(Event).where(
+                Event.task_id == t3, Event.event_type == "task_dependency_invalidated"
+            )
+        ).one()
+        assert json.loads(t3_event.payload_json)["previous_retry_count"] == 1
 
 
 async def test_retry_wait_with_lost_dependency_does_not_burn_budget(

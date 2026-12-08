@@ -181,6 +181,32 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "    WHEN 0\n",
         "요구사항 기준선 이동 허용",
     ),
+    # v2 리뷰 3회차 수정 사항
+    (
+        "src/agentflow/orchestration/planning.py",
+        "    if newest is not None and baseline.version <= newest:",
+        "    if False:",
+        "기준선 버전 역행 허용 (서비스)",
+    ),
+    (SCHEMA, "AND b.version >= NEW.version", "AND 0", "기준선 버전 역행 허용 (DB)"),
+    (
+        "src/agentflow/persistence/db.py",
+        "if isinstance(fn, DDL)]",
+        "if isinstance(getattr(fn, '__self__', None), DDL)]",
+        "지문에서 트리거 누락",
+    ),
+    (
+        "src/agentflow/api/app.py",
+        "        actual = Path(project.requirements_path).read_bytes()",
+        "        actual = Path(project.requirements_path).read_text().encode()",
+        "원본 해시를 텍스트로",
+    ),
+    (
+        RUNNER,
+        "            if current is not TaskStatus.READY:\n",
+        "            if False:\n",
+        "작업 선점 재확인 제거",
+    ),
 ]
 
 

@@ -1,0 +1,98 @@
+{
+  "_meta": {
+    "commit_sha": "9a7ee40abbed5c4851e2af0187a9b16db92deec5",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 32,
+    "duration_ms": 120182,
+    "estimated_list_cost_usd": 1.171925,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-02-03-04-06-13",
+    "commit_sha": "9a7ee40abbed5c4851e2af0187a9b16db92deec5",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/orchestration/planning.py",
+        "line": 73,
+        "description": "AC-02.3 says a baseline can change only through a new baseline_version. approve_baseline only checks status == 'draft'. It never checks that the draft's version is higher than the currently approved one. So if v1 and v2 drafts exist and v2 is approved first, approving the v1 draft later makes v1 active and marks the newer v2 superseded. The active baseline then moves backward to a lower version. The POST /baselines/{id}/approve route (app.py:148-163) has the same gap. The DB trigger trg_baseline_status_transition (schema.py:281-288) only limits status transitions, not version order, so the storage layer does not block it either. The existing test test_approve_is_idempotent_and_superseded_is_conflict (tests/integration/test_api.py:156) only covers re-approving a baseline that is already superseded. It does not cover an old draft that was never approved.",
+        "evidence": "planning.py:76 `if baseline.status != \"draft\": raise ...`. There is no comparison with the version of the currently approved baseline or the latest version. Nothing in docs/ discusses approving an older draft (grep found no matches).",
+        "suggested_test": "Create v1 and v2 drafts via the API, approve v2, then call POST /baselines/{v1}/approve. Expect 409 (e.g. baseline_outdated), and GET /projects/{id}/requirements should still return baseline_version == 2. Add a matching storage-layer test, either a DB trigger that blocks approving a version lower than the highest approved/superseded version, or at least a service-layer rejection.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-02",
+        "file": "src/agentflow/api/app.py",
+        "line": 95,
+        "description": "AC-02.3 asks for the hash of the original document. The source_hash is computed from Path.read_text(encoding='utf-8'). read_text uses universal-newline mode, which turns CRLF into LF, so for a CRLF document the stored hash is not sha256 of the file's actual bytes. A change that only touches line endings also goes undetected. The test (tests/integration/test_review_v2_round2_fixes.py:149) compares against read_bytes(), but it only uses an LF document, so the difference never shows up.",
+        "evidence": "app.py:95 `actual = Path(project.requirements_path).read_text(encoding=\"utf-8\")`, followed by planning.py:53 `hashlib.sha256(source_text.encode())`",
+        "suggested_test": "Register a requirements document written as b'# R\\r\\nA\\r\\n', create a baseline, and assert source_hash == sha256(doc.read_bytes()). Fix by hashing the read_bytes() result, or by reading with newline=''.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-04",
+        "file": "src/agentflow/persistence/db.py",
+        "line": 58,
+        "description": "The schema fingerprint (schema_version) is meant to include trigger DDL, so that an old DB missing the AC-04.3 / AC-02.2 triggers gets rejected. But _ddl_listeners only collects a listener when getattr(fn, '__self__') is a DDL. Because schema.py:297-327 registers the DDL instances themselves as listeners (event.listen(table, 'after_create', DDL(...))), the dispatch most likely yields the DDL objects directly, and they have no __self__. If so, trigger changes are left out of the fingerprint. I could not run code, so I am not certain about SQLAlchemy's internal wrapping. Either way, the only test (test_review_v2_round2_fixes.py:275) just forces user_version to a different number, so it cannot detect this.",
+        "evidence": "db.py:60-63 `target = getattr(fn, \"__self__\", None); if isinstance(target, DDL): found.append(target)` vs schema.py:298 `event.listen(Requirement.__table__, \"after_create\", DDL(_ddl))`",
+        "suggested_test": "Assert len(_ddl_listeners(Task.__table__)) == 2 and len(_ddl_listeners(Requirement.__table__)) == 7. Then monkeypatch the trigger DDL text and check that schema_version() changes.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 824,
+        "description": "AC-03.4 says all downstream tasks go back to pending. invalidate_task does not change downstream tasks that are currently running (RUNNING to INTEGRATING) right away. Instead, the run loop sends them to pending later, at its exit points: _retry_or_block, _block, the check before integration at :281, and the check in _mark_verified at :660. Every normal exit path is covered, and test_prerequisite_invalidated_during_run_blocks_successor_verification confirms this. However, if the process dies while a task is running, that task stays in RUNNING after the invalidation until recovery logic (outside this scope) runs. Also, if the invalidation lands after the check at :281 and _integrate has already merged into the integration branch, the merge stays in place while the task goes pending (an AF-10 area problem).",
+        "evidence": "runner.py:824 comment: `실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.`",
+        "suggested_test": "Leave a downstream task in RUNNING, invalidate the upstream task, then simulate a restart through the recovery path. Confirm the downstream task ends up pending.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-04",
+        "file": "tests/integration/test_persistence.py",
+        "line": 167,
+        "description": "AC-04.1 and AC-04.2 cover execution history (Run, Attempt, Event), but the restart test only checks Task.status and Baseline.status after reopening. It does not confirm that Run, Attempt and Event rows are restored unchanged after the restart.",
+        "evidence": "test_state_survives_restart only checks Task and Baseline",
+        "suggested_test": "Commit one Run, one Attempt and one Event, dispose the engine, reopen with a new engine, and compare all three rows field by field (Event IDs must stay monotonically increasing).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/api/app.py",
+        "line": 42,
+        "description": "When repo_path is an empty string, Pydantic's min_length=1 rejects the request with 422 before the app's own code runs. The response body then has the FastAPI validation shape, not the {code, message} format. It is still a distinguishable 4xx, so AC-01.2 is not violated, but it breaks the single error format the API promises at app.py:4.",
+        "evidence": "ProjectIn.repo_path = Field(min_length=1). register_project's handling of empty strings (projects.py:39) is never reached.",
+        "suggested_test": "POST /projects with repo_path='' and check the response code and body format.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 44,
+        "description": "Path normalization uses git rev-parse --show-toplevel. If the given path is a linked worktree or a submodule of an already-registered repository, it resolves to a different toplevel path, so the same repository can be registered twice. Symlinks, subdirectories and trailing slashes, which are what AC-01.3 is about, are already handled and tested in test_api.py:82-92.",
+        "evidence": "git_toplevel returns the worktree's own path for a linked worktree.",
+        "suggested_test": "Register a repository, create a worktree with `git worktree add`, then register the worktree path and decide what result is expected.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

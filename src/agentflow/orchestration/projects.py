@@ -38,6 +38,8 @@ def register_project(
 ) -> Project:
     if not repo_path.strip():
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, "경로가 비어 있음")
+    if "\0" in repo_path or "\0" in requirements_path:
+        raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, "경로에 NUL 문자가 있음")
     raw = Path(repo_path).expanduser()
     if not raw.exists():
         raise RegistrationError(RegistrationErrorCode.PATH_NOT_FOUND, f"경로 없음: {repo_path}")
