@@ -132,6 +132,11 @@ class Task(Base):
     """현재 리뷰·검증 대상 스냅샷. 재시도마다 바뀐다."""
     verified_sha: Mapped[str | None] = mapped_column(default=None)
     blocked_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    owner_run_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id"), default=None)
+    """이 작업을 마지막으로 선점한 실행. 고아 판정에 쓴다 (AF-10)."""
+    hold_reason: Mapped[str | None] = mapped_column(Text, default=None)
+    """사람 확인 대기 (보안 차단 등). 있으면 상태와 무관하게 ready가 되지 않는다.
+    연쇄 무효화로 pending이 되어도 유지되며, release_hold나 unblock_task로만 풀린다."""
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
 
@@ -158,6 +163,8 @@ class Run(Base):
     status: Mapped[str] = mapped_column(String(20), default="created")
     started_at: Mapped[datetime] = mapped_column(default=utcnow)
     stopped_at: Mapped[datetime | None] = mapped_column(default=None)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(default=None)
+    """실행 루프가 살아 있는 동안 주기적으로 갱신한다. 끊기면 이 실행의 작업은 고아다."""
     config_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
 
 

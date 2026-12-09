@@ -11,6 +11,8 @@ PRD 상태도에 없던 전이 7개는 ADR-0006에 이유를 기록했다:
 - INTEGRATING --DEPENDENCY_INVALIDATED--> PENDING (기준선 v2 AC-03.4, 재시도 예산 미소모)
 - RETRY_WAIT --DEPENDENCY_INVALIDATED--> PENDING (같은 이유)
 - BLOCKED --DEPENDENCY_INVALIDATED--> PENDING (같은 이유)
+- RUNNING/REVIEWING/VALIDATING/INTEGRATING --ORPHAN_RECOVERED--> PENDING
+  (실행 루프가 죽어 heartbeat가 끊긴 작업 복구, AF-10. K19 재리뷰 2회차 A의 AC-03.4 지적)
 """
 
 from __future__ import annotations
@@ -47,6 +49,7 @@ class TaskEvent(StrEnum):
     RETRY_EXHAUSTED = "retry_exhausted"
     UNBLOCK = "unblock"
     INVALIDATE = "invalidate"
+    ORPHAN_RECOVERED = "orphan_recovered"
 
 
 S = TaskStatus
@@ -74,6 +77,10 @@ TRANSITIONS: dict[tuple[TaskStatus, TaskEvent], TaskStatus] = {
     (S.BLOCKED, E.UNBLOCK): S.READY,
     (S.BLOCKED, E.DEPENDENCY_INVALIDATED): S.PENDING,
     (S.VERIFIED, E.INVALIDATE): S.PENDING,
+    (S.RUNNING, E.ORPHAN_RECOVERED): S.PENDING,
+    (S.REVIEWING, E.ORPHAN_RECOVERED): S.PENDING,
+    (S.VALIDATING, E.ORPHAN_RECOVERED): S.PENDING,
+    (S.INTEGRATING, E.ORPHAN_RECOVERED): S.PENDING,
 }
 
 TERMINAL_FOR_RUN: frozenset[TaskStatus] = frozenset({S.VERIFIED, S.BLOCKED})

@@ -45,6 +45,10 @@ class GitError(Exception):
     pass
 
 
+class WorkspaceTamperedError(GitError):
+    """작업 공간 메타데이터가 기록과 다름. 보안 사유이므로 사람 확인이 필요하다."""
+
+
 class DirtyRepositoryError(GitError):
     """사용자 저장소에 커밋되지 않은 변경이 있음. 작업을 차단한다 (AC-06.2)."""
 
@@ -235,7 +239,12 @@ class WorktreeManager:
         skip_top = {"objects", "logs"}
         for p in sorted(self.common_dir.rglob("*")):
             rel = p.relative_to(self.common_dir)
-            if rel.parts[0] in skip_top or "logs" in rel.parts[1:] or p.name.endswith(".lock"):
+            parts = list(rel.parts)
+            top = parts[0]
+            in_wt_logs = top == "worktrees" and parts[2:3] == ["logs"]
+            if top in skip_top or in_wt_logs or p.name.endswith(".lock"):
+                # logs는 최상위와 worktrees/*/logs만 제외한다. 'logs'라는 이름의 작업 브랜치
+                # (refs/heads/agentflow/v1/logs)까지 빠지던 문제 (K19 재리뷰 2회차 B).
                 # *.lock: git 작업 중 잠깐 생기는 잠금 파일. 실행 경로가 아니고, 사용자의
                 # 동시 git 작업 때문에 생겼다 사라지면 오탐이 난다 (K17).
                 continue

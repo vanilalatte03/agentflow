@@ -1,0 +1,37 @@
+"""SIGKILL 복구 시험용 자식 프로세스: 구현 에이전트 호출 도중 멈춰 있다가 부모가 강제 종료한다."""
+
+import asyncio
+import sys
+from pathlib import Path
+
+from agentflow.agents.fake import FakeAdapter
+from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
+from agentflow.orchestration.runner import RunnerConfig, TaskRunner
+from agentflow.persistence.db import make_engine, make_session_factory
+
+
+class HangingAdapter:
+    name = "fake"
+
+    async def run(self, request: AgentRequest) -> AgentResult:
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+
+async def main(db: str, workdir: str) -> None:
+    sf = make_session_factory(make_engine(Path(db)))
+    hang = HangingAdapter()
+    idle = FakeAdapter({})
+    config = RunnerConfig(
+        checks=[], workdir=Path(workdir), evidence_dir=Path(workdir) / "e", heartbeat_sec=0.2
+    )
+    runner = TaskRunner(
+        sf,
+        {AgentRole.IMPLEMENTER: hang, AgentRole.REVIEWER_A: idle, AgentRole.REVIEWER_B: idle},
+        config,
+    )
+    await runner.run_project(int(sys.argv[3]))
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1], sys.argv[2]))

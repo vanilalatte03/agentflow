@@ -145,8 +145,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if not dependencies_verified(s, ctx.task_id):\n",
-        "            if False:\n",
+        "            if not dependencies_unchanged(s, ctx.task_id, dep_snapshot):",
+        "            if False:",
         "기록 직전 선행 재확인 제거",
     ),
     # v2 리뷰 2회차 수정 사항
@@ -277,6 +277,37 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '        "GIT_CONFIG_GLOBAL": os.devnull,\n',
         "",
         "전역 git 설정 읽기",
+    ),
+    # 보안 hold, 고아 복구(AF-10), ABA
+    (
+        "src/agentflow/orchestration/planning.py",
+        "and all_verified and t.hold_reason is None:",
+        "and all_verified:",
+        "hold 무시하고 ready",
+    ),
+    (
+        RUNNER,
+        "                task.hold_reason = reason\n",
+        "                pass\n",
+        "보안 차단 hold 미설정",
+    ),
+    (
+        RUNNER,
+        "            recover_orphans(s, project_id, self._config.run_lease_sec)\n",
+        "",
+        "시작 시 고아 복구 제거",
+    ),
+    (
+        RUNNER,
+        "        elif TaskStatus(dep.status) in IN_FLIGHT and not _owner_alive(",
+        "        elif False and not _owner_alive(",
+        "무효화 시 죽은 실행의 후속 작업 방치",
+    ),
+    (
+        RUNNER,
+        "    if current != snapshot:\n        return False\n",
+        "",
+        "선행 ABA 무시",
     ),
 ]
 

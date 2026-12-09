@@ -199,12 +199,34 @@ def unblock_task(session: Session, task_id: int, reason: str) -> TaskStatus:
     task.status = transition(old, TaskEvent.UNBLOCK).value
     task.retry_count = 0
     task.blocked_reason = None
+    task.hold_reason = None  # 사람이 직접 푼다
     session.add(
         Event(
             task_id=task_id,
             event_type="task_unblock",
             payload_json=json.dumps(
                 {"from": old.value, "to": task.status, "reason": reason}, ensure_ascii=False
+            ),
+        )
+    )
+    session.flush()
+    refresh_readiness(session, task.project_id)
+    return TaskStatus(task.status)
+
+
+def release_hold(session: Session, task_id: int, reason: str) -> TaskStatus:
+    """사람이 보안 차단 원인을 확인한 뒤 hold를 푼다 (pending 상태에서 hold만 남은 경우)."""
+    task = session.get_one(Task, task_id)
+    if task.hold_reason is None:
+        raise ValueError(f"작업 {task_id}에는 hold가 없음")
+    previous = task.hold_reason
+    task.hold_reason = None
+    session.add(
+        Event(
+            task_id=task_id,
+            event_type="task_hold_released",
+            payload_json=json.dumps(
+                {"reason": reason, "previous_hold": previous}, ensure_ascii=False
             ),
         )
     )
@@ -230,7 +252,7 @@ def refresh_readiness(session: Session, project_id: int) -> None:
         all_verified = all(status_by_id[d] is TaskStatus.VERIFIED for d in deps[t.id])
         current = TaskStatus(t.status)
         event: TaskEvent | None = None
-        if current is TaskStatus.PENDING and all_verified:
+        if current is TaskStatus.PENDING and all_verified and t.hold_reason is None:
             event = TaskEvent.DEPENDENCIES_VERIFIED
         elif current is TaskStatus.READY and not all_verified:
             event = TaskEvent.DEPENDENCY_INVALIDATED

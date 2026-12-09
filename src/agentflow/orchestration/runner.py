@@ -15,11 +15,12 @@ M1 한계 (M2 이후 해결): Git worktree 없음, 통합은 마커만 기록, �
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -48,6 +49,7 @@ from agentflow.domain.models import (
 from agentflow.domain.states import TaskEvent, TaskStatus, transition
 from agentflow.git.repo import (
     GitError,
+    WorkspaceTamperedError,
     Worktree,
     WorktreeManager,
     disallowed_paths,
@@ -74,6 +76,14 @@ from agentflow.persistence.schema import (
 )
 from agentflow.quality.checks import CheckSpec, run_checks
 
+DEFAULT_RUN_LEASE_SEC = 120.0
+IN_FLIGHT = (
+    TaskStatus.RUNNING,
+    TaskStatus.REVIEWING,
+    TaskStatus.VALIDATING,
+    TaskStatus.INTEGRATING,
+)
+
 
 class Integrator(Protocol):
     async def integrate(self, task_key: str, commit_sha: str) -> bool: ...
@@ -94,6 +104,10 @@ class RunnerConfig:
     max_fix_retries: int = 3
     agent_timeout_sec: float = 1200.0
     lease_sec: float = 1500.0
+    heartbeat_sec: float = 15.0
+    """실행 루프 heartbeat 주기."""
+    run_lease_sec: float = DEFAULT_RUN_LEASE_SEC
+    """heartbeat가 이 시간 넘게 끊긴 실행은 죽은 것으로 보고 그 작업을 고아로 복구한다."""
     models: dict[AgentRole, str | None] = field(
         default_factory=lambda: dict[AgentRole, str | None]()
     )
@@ -152,6 +166,7 @@ class TaskRunner:
             run = Run(
                 project_id=project_id,
                 status="running",
+                heartbeat_at=utcnow(),
                 config_snapshot_json=json.dumps(self._config.snapshot()),
             )
             s.add(run)
@@ -163,12 +178,34 @@ class TaskRunner:
         """ready 작업을 하나씩(동시성 1) 끝까지 실행한다. 더 이상 ready가 없으면 멈춘다."""
         run_id = self.start_run(project_id)
         with self._sf.begin() as s:
+            # 죽은 실행이 붙잡고 있던 작업을 먼저 복구한다 (AF-10).
+            recover_orphans(s, project_id, self._config.run_lease_sec)
             # 이전 실행이 중간에 멈췄어도 준비 상태를 다시 계산하고 시작한다 (리뷰 1회차 지적).
             refresh_readiness(s, project_id)
-        while (task_id := self._next_ready(project_id)) is not None:
-            await self.run_task(run_id, task_id)
+        beat = asyncio.create_task(self._heartbeat(run_id))
+        try:
+            while (task_id := self._next_ready(project_id)) is not None:
+                await self.run_task(run_id, task_id)
+        finally:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
         self._finish_run(run_id, project_id)
         return run_id
+
+    async def _heartbeat(self, run_id: int) -> None:
+        """실행이 살아 있음을 기록한다. 에이전트 호출 중에도 이벤트 루프에서 계속 돈다."""
+        while True:
+            with self._sf.begin() as s:
+                now = utcnow()
+                s.get_one(Run, run_id).heartbeat_at = now
+                s.execute(
+                    update(Attempt)
+                    .where(Attempt.run_id == run_id, Attempt.status.in_(("intent", "running")))
+                    .values(heartbeat_at=now,
+                            lease_until=now + timedelta(seconds=self._config.lease_sec))
+                )  # fmt: skip
+            await asyncio.sleep(self._config.heartbeat_sec)
 
     def _next_ready(self, project_id: int) -> int | None:
         """승인된 기준선의 READY 작업만 고른다. 대체된 기준선의 작업은 실행하지 않는다."""
@@ -208,8 +245,12 @@ class TaskRunner:
             claimed = self._claim(run_id, task_id)
             if claimed is not TaskStatus.RUNNING:
                 return claimed  # 그 사이 다른 세션이 상태를 바꿨다 (예: 선행 무효화)
+            # 선점 시점의 선행 작업 검증 SHA. 기록 직전에 같은지 다시 본다 (ABA 방지).
+            dep_snapshot = self._dependency_shas(task_id)
             try:
                 wt = self._prepare_workspace(ctx)
+            except WorkspaceTamperedError as exc:
+                return self._block(run_id, task_id, f"작업 공간 변조 의심: {exc}", hold=True)
             except GitError as exc:
                 return self._block(run_id, task_id, f"작업 공간 준비 실패: {exc}")
             workdir = str(wt.path) if wt else None
@@ -229,6 +270,7 @@ class TaskRunner:
                     run_id,
                     task_id,
                     "구현 에이전트 실행 중 공유 .git 변경 감지 (작업 공간 메타 포함, 보안)",
+                    hold=True,
                 )
             if user_before is not None and self._user_repo_state() != user_before:
                 # 에이전트가 작업 공간 밖(사용자 저장소)을 바꿨거나 사용자가 동시에 작업했다.
@@ -237,6 +279,7 @@ class TaskRunner:
                     run_id,
                     task_id,
                     "구현 에이전트 실행 중 사용자 저장소 변경 감지 (에이전트 또는 사용자)",
+                    hold=True,
                 )
             if impl_result.status is AgentResultStatus.BLOCKED:
                 return self._block(run_id, task_id, f"구현 에이전트 차단: {impl_result.error}")
@@ -309,7 +352,7 @@ class TaskRunner:
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
-            return self._mark_verified(run_id, ctx, sha, is_fake)
+            return self._mark_verified(run_id, ctx, sha, is_fake, dep_snapshot)
 
     def _integrity(self, wt: Worktree | None) -> str | None:
         if self._config.workspace is None or wt is None:
@@ -340,7 +383,7 @@ class TaskRunner:
             if task.base_sha is None:
                 task.base_sha = wt.base_sha
             elif task.base_sha != wt.base_sha:
-                raise GitError(
+                raise WorkspaceTamperedError(
                     f"기준 SHA 기록 불일치 (DB {task.base_sha[:12]}, 메타 {wt.base_sha[:12]})"
                 )
         return wt
@@ -434,7 +477,12 @@ class TaskRunner:
             current = TaskStatus(s.get_one(Task, task_id).status)
             if current is not TaskStatus.READY:
                 return current
+            s.get_one(Task, task_id).owner_run_id = run_id
             return apply_event(s, run_id, task_id, TaskEvent.START)
+
+    def _dependency_shas(self, task_id: int) -> dict[int, str | None]:
+        with self._sf() as s:
+            return dependency_shas(s, task_id)
 
     def _dependencies_still_verified(self, task_id: int) -> bool:
         with self._sf() as s:
@@ -470,7 +518,7 @@ class TaskRunner:
                 apply_event(s, run_id, task_id, TaskEvent.RETRY)
             return TaskStatus(task.status)
 
-    def _block(self, run_id: int, task_id: int, reason: str) -> TaskStatus:
+    def _block(self, run_id: int, task_id: int, reason: str, *, hold: bool = False) -> TaskStatus:
         """환경 문제로 차단한다. 단, 그 사이 선행 작업이 무효화되었으면 PENDING으로 보낸다.
 
         기준선 v2 AC-03.4: 실행 중이던 후속 작업이 무효화 뒤 환경 오류로 끝나도
@@ -479,7 +527,13 @@ class TaskRunner:
         with self._sf.begin() as s:
             task = s.get_one(Task, task_id)
             task.blocked_reason = reason
-            apply_event(s, run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason})
+            if hold:
+                # 보안 차단은 연쇄 무효화로 pending이 되어도 사람이 풀 때까지 유지한다
+                # (K19 재리뷰 2회차 A high)
+                task.hold_reason = reason
+            apply_event(
+                s, run_id, task_id, TaskEvent.ENVIRONMENT_ERROR, {"reason": reason, "hold": hold}
+            )
             if not dependencies_verified(s, task_id):
                 apply_event(
                     s,
@@ -698,7 +752,14 @@ class TaskRunner:
                 )
         return True
 
-    def _mark_verified(self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool) -> TaskStatus:
+    def _mark_verified(
+        self,
+        run_id: int,
+        ctx: _TaskContext,
+        sha: str,
+        is_fake: bool,
+        dep_snapshot: dict[int, str | None],
+    ) -> TaskStatus:
         """VERIFIED 전이, 증거 기록, 요구사항 상태, 후속 작업 준비를 한 트랜잭션으로 처리한다.
 
         중간에 프로세스가 죽어도 'VERIFIED인데 증거가 없는' 상태가 커밋되지 않는다.
@@ -708,7 +769,9 @@ class TaskRunner:
         """
         with self._sf.begin() as s:
             s.execute(update(Task).where(Task.id == ctx.task_id).values(updated_at=utcnow()))
-            if not dependencies_verified(s, ctx.task_id):
+            if not dependencies_unchanged(s, ctx.task_id, dep_snapshot):
+                # 선행이 무효화되었거나, 무효화 뒤 다른 SHA로 다시 검증되었다 (ABA).
+                # 이 작업은 옛 전제 위에서 만들어졌으므로 다시 해야 한다.
                 apply_event(
                     s,
                     run_id,
@@ -849,7 +912,9 @@ def downstream_task_ids(session: Session, task_id: int) -> list[int]:
     return order
 
 
-def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
+def invalidate_task(
+    session: Session, task_id: int, reason: str, run_lease_sec: float = DEFAULT_RUN_LEASE_SEC
+) -> list[int]:
     """검증 증거가 무효가 되면 VERIFIED에서 PENDING으로 되돌린다 (AC-13.4).
 
     기준선 v2 AC-03.4 (사용자 결정 D7): 이 작업에 직접 또는 간접으로 의존하는 후속 작업 중
@@ -878,11 +943,81 @@ def invalidate_task(session: Session, task_id: int, reason: str) -> list[int]:
             # 전제가 바뀌었으므로 재시도 예산을 새로 준다 (unblock_task와 일관, v2 리뷰 3회차)
             dep.retry_count = 0
             invalidated.append(dep_id)
-        # 실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.
+        elif TaskStatus(dep.status) in IN_FLIGHT and not _owner_alive(session, dep, run_lease_sec):
+            # 실행 루프가 죽어 아무도 확인하지 않을 작업은 여기서 바로 복구한다 (AC-03.4, AF-10)
+            _recover_one(session, dep, {**cause, "reason": f"고아 작업 복구: {reason}"})
+            invalidated.append(dep_id)
+        # 살아 있는 실행 루프가 진행 중인 후속 작업은 그 루프가 통합 직전과 기록 직전에 확인한다.
     for tid in invalidated:
         sync_requirement_statuses(session, tid)
     refresh_readiness(session, task.project_id)
     return invalidated
+
+
+def dependencies_unchanged(session: Session, task_id: int, snapshot: dict[int, str | None]) -> bool:
+    """선점 이후 선행 작업이 그대로인가: 모두 VERIFIED이고 verified_sha가 선점 때와 같다.
+
+    무효화(SHA가 비워짐)와 ABA(무효화 뒤 다른 SHA로 재검증)를 함께 잡는다.
+    """
+    current = dependency_shas(session, task_id)
+    if current != snapshot:
+        return False
+    return all(session.get_one(Task, d).status == TaskStatus.VERIFIED.value for d in current)
+
+
+def dependency_shas(session: Session, task_id: int) -> dict[int, str | None]:
+    """선행 작업별 현재 verified_sha."""
+    deps = list(
+        session.scalars(
+            select(TaskDependency.depends_on_task_id).where(TaskDependency.task_id == task_id)
+        )
+    )
+    return {d: session.get_one(Task, d).verified_sha for d in deps}
+
+
+def _owner_alive(session: Session, task: Task, run_lease_sec: float) -> bool:
+    """작업을 붙잡은 실행이 아직 살아 있는가 (heartbeat가 lease 안에 있는가)."""
+    if task.owner_run_id is None:
+        return False
+    run = session.get_one(Run, task.owner_run_id)
+    if run.status != "running" or run.heartbeat_at is None:
+        return False
+    beat = run.heartbeat_at if run.heartbeat_at.tzinfo else run.heartbeat_at.replace(tzinfo=UTC)
+    return beat >= utcnow() - timedelta(seconds=run_lease_sec)
+
+
+def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
+    """고아 작업을 PENDING으로. 남은 활성 attempt는 실패로 정리하고 죽은 실행도 기록한다."""
+    session.execute(
+        update(Attempt)
+        .where(Attempt.task_id == task.id, Attempt.status.in_(("intent", "running")))
+        .values(status="failed", error="orphaned (실행 루프 heartbeat 끊김)", ended_at=utcnow())
+    )
+    if task.owner_run_id is not None:
+        run = session.get_one(Run, task.owner_run_id)
+        if run.status == "running":
+            run.status = "failed"
+            run.stopped_at = utcnow()
+    apply_event(session, None, task.id, TaskEvent.ORPHAN_RECOVERED, payload)
+    sync_requirement_statuses(session, task.id)
+
+
+def recover_orphans(
+    session: Session, project_id: int, run_lease_sec: float = DEFAULT_RUN_LEASE_SEC
+) -> list[int]:
+    """실행 루프가 죽어 진행 중 상태에 남은 작업을 PENDING으로 복구한다 (AF-10, AC-10.2)."""
+    baseline_id = approved_baseline_id(session, project_id)
+    recovered: list[int] = []
+    for task in session.scalars(
+        select(Task).where(
+            Task.baseline_id == baseline_id, Task.status.in_([s.value for s in IN_FLIGHT])
+        )
+    ):
+        if not _owner_alive(session, task, run_lease_sec):
+            _recover_one(session, task, {"reason": "고아 작업 복구 (heartbeat 끊김)"})
+            recovered.append(task.id)
+    session.flush()
+    return recovered
 
 
 def _invalidate_one(session: Session, task_id: int, payload: dict[str, Any]) -> None:

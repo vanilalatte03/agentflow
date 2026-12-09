@@ -31,7 +31,7 @@ def test_illegal_transitions_rejected(state: TaskStatus, event: TaskEvent) -> No
 
 
 def test_table_matches_prd_diagram_plus_documented_additions() -> None:
-    """PRD §6 상태도의 전이 + ADR-0006의 추가 전이 7개 = 표 전체. 몰래 늘어나지 않게 고정한다."""
+    """PRD §6 상태도의 전이 + ADR-0006의 추가 전이 11개 = 표 전체. 몰래 늘어나지 않게 고정한다."""
     s, e = TaskStatus, TaskEvent
     prd = {
         (s.PENDING, e.DEPENDENCIES_VERIFIED),
@@ -57,6 +57,10 @@ def test_table_matches_prd_diagram_plus_documented_additions() -> None:
         (s.INTEGRATING, e.DEPENDENCY_INVALIDATED),
         (s.RETRY_WAIT, e.DEPENDENCY_INVALIDATED),
         (s.BLOCKED, e.DEPENDENCY_INVALIDATED),
+        (s.RUNNING, e.ORPHAN_RECOVERED),
+        (s.REVIEWING, e.ORPHAN_RECOVERED),
+        (s.VALIDATING, e.ORPHAN_RECOVERED),
+        (s.INTEGRATING, e.ORPHAN_RECOVERED),
     }
     assert set(TRANSITIONS) == prd | adr_0006
 

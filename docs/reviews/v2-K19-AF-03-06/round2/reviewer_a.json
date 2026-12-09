@@ -1,0 +1,68 @@
+{
+  "_meta": {
+    "commit_sha": "5026a579ad0fa25ca1945ba20e6561bc697b3589",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 12,
+    "duration_ms": 85236,
+    "estimated_list_cost_usd": 0.6592608,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-K19-AF-03-06",
+    "commit_sha": "5026a579ad0fa25ca1945ba20e6561bc697b3589",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 872,
+        "description": "The AC-03.4 invalidation path automatically undoes a security block (a shared .git change was detected) without a human ever confirming it. `invalidate_task` sends any downstream task that is BLOCKED to PENDING with retry_count=0 (lines 872-880). It doesn't look at blocked_reason, so the block from the K10 integrity check (line 225-232, '공유 .git 변경 감지 … 보안') is released too. `_block` does the same (lines 483-491): if an upstream task was invalidated while the agent was running, the security block turns straight into PENDING and blocked_reason=None. Once the upstream task is verified again, refresh_readiness makes the task READY and the runner starts the next attempt on the same worktree and shared .git. Before that, `prepare()` calls `is_dirty()` (git status) and `worktree add` in the repo whose config was tampered with. Also, `git_before = self._integrity(wt)` (line 217) records the fingerprint fresh on every attempt, so the config planted by the earlier attempt becomes the new baseline and is never detected again. _SAFE_CONFIG only overrides hooksPath and fsmonitor, so other execution paths (for example filter.*.clean/smudge in .git/config together with .gitattributes) can be run by the orchestrator's git calls. The module docstring at lines 226-227 says this case needs a person to check it ('사람 확인 필요'), and this path breaks that design.",
+        "evidence": "runner.py:872-880 checks only `dep.status in (RETRY_WAIT, BLOCKED)` and does not check blocked_reason. runner.py:483-491 has `_block` → if not dependencies_verified → DEPENDENCY_INVALIDATED, blocked_reason=None. runner.py:217 recomputes the fingerprint baseline on every loop. No tests use a security block as the starting state (grep previous_blocked_reason finds only '인증 만료' and 'usage limit' cases).",
+        "suggested_test": "Upstream T1 is verified and T2 is BLOCKED by the .git integrity check (planted config). Call invalidate_task(T1) and check that T2 stays BLOCKED or keeps a separate flag saying a human must approve it. Also check that when the upstream is invalidated during a run, the .git-tampering block is not turned into PENDING.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 881,
+        "description": "`invalidate_task` does not move downstream tasks that are in progress (RUNNING/REVIEWING/VALIDATING/INTEGRATING) to PENDING. It leaves them to be checked again by the run loop. If the runner process has died, or no runner owns the task, nothing returns it: lease expiry is not implemented (lease_until is written at runner.py:537 but never read anywhere), and refresh_readiness (planning.py:233-236) only handles PENDING/READY. So the task stays stuck in that state, which doesn't meet AC-03.4 ('직접 또는 간접으로 의존하는 모든 후속 작업을 pending으로'). The returned `invalidated` list also leaves out these tasks and the READY→PENDING tasks, so a caller can't see everything that was affected.",
+        "evidence": "runner.py:881 comment '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 … 확인한다'. grep lease_until: only written at runner.py:537 and defined in schema.py:184.",
+        "suggested_test": "Put T2 in RUNNING without starting a runner (simulating a crash), call invalidate_task(T1), then run run_project again. Check that T2 does not stay RUNNING forever and ends up PENDING.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 711,
+        "description": "Before marking a task verified, the code checks only that the upstream task is verified *now*. If the upstream was invalidated and then re-verified with a different SHA while the downstream task was running (ABA), the downstream task gets verified even though its run started from the old upstream state. That goes against the reasoning behind AC-03.4 ('전제가 무너지면 결론도 다시 확인'). Comparing the upstream verified_sha at claim time with the value at _mark_verified would catch this. I haven't confirmed how much this matters in practice, because worktrees currently branch from the user repo's HEAD rather than from the upstream result (repo.py:296).",
+        "evidence": "runner.py:711 calls only dependencies_verified(s, ctx.task_id), and planning.py:178-188 compares status only.",
+        "suggested_test": "While T2 is running, invalidate T1 and verify it again with a different SHA. Check that T2 does not become VERIFIED from its existing run.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 361,
+        "description": "When there is no workspace (fake adapter, or allow_unisolated=True), `_take_snapshot` uses the SHA the agent reports as-is and skips the AC-06.3 allowed-paths check completely (no check:allowed_paths Verification record is written either). allow_unisolated is labelled test-only, but it's a public config flag, so nothing stops it being turned on with a real adapter.",
+        "evidence": "runner.py:361-364 returns early, so the disallowed_paths call at 371 is never reached. runner.py:144 lets real adapters through when allow_unisolated is set.",
+        "suggested_test": "With allow_unisolated=True and a real (non-fake) adapter name, check that the task does not reach VERIFIED, or that this is recorded as a check failure.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
