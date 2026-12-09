@@ -1,0 +1,60 @@
+/home/user/agentflow/.venv/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.F...F....                                                               [100%]
+=================================== FAILURES ===================================
+________________ test_slugify[  Hello,   World!!  -hello-world] ________________
+
+text = '  Hello,   World!!  ', expected = 'hello-world'
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Hello World", "hello-world"),
+            ("  Hello,   World!!  ", "hello-world"),
+            ("AgentFlow v2", "agentflow-v2"),
+            ("한글 제목 테스트", "한글-제목-테스트"),
+            ("숏폼 #1 -- 하이라이트", "숏폼-1-하이라이트"),
+            ("---", ""),
+            ("", ""),
+            ("a_b.c", "a-b-c"),
+        ],
+    )
+    def test_slugify(text: str, expected: str) -> None:
+>       assert slugify(text) == expected
+E       AssertionError: assert '-hello-world-' == 'hello-world'
+E         
+E         - hello-world
+E         + -hello-world-
+E         ? +           +
+
+tests/acceptance/test_slugify_acceptance.py:22: AssertionError
+______________________________ test_slugify[----] ______________________________
+
+text = '---', expected = ''
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Hello World", "hello-world"),
+            ("  Hello,   World!!  ", "hello-world"),
+            ("AgentFlow v2", "agentflow-v2"),
+            ("한글 제목 테스트", "한글-제목-테스트"),
+            ("숏폼 #1 -- 하이라이트", "숏폼-1-하이라이트"),
+            ("---", ""),
+            ("", ""),
+            ("a_b.c", "a-b-c"),
+        ],
+    )
+    def test_slugify(text: str, expected: str) -> None:
+>       assert slugify(text) == expected
+E       AssertionError: assert '-' == ''
+E         
+E         + -
+
+tests/acceptance/test_slugify_acceptance.py:22: AssertionError
+=========================== short test summary info ============================
+FAILED tests/acceptance/test_slugify_acceptance.py::test_slugify[  Hello,   World!!  -hello-world]
+FAILED tests/acceptance/test_slugify_acceptance.py::test_slugify[----] - Asse...
+2 failed, 8 passed in 0.02s

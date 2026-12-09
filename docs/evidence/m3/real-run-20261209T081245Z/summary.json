@@ -1,0 +1,546 @@
+{
+  "run": {
+    "id": 1,
+    "status": "completed"
+  },
+  "base_sha": "b4380e55ff59c565292bec7a100bc1f073d88824",
+  "task": {
+    "status": "verified",
+    "retry_count": 2,
+    "snapshot_sha": "956844a1b015402caa03f0d77ca4c6d08eb4bb82",
+    "verified_sha": "956844a1b015402caa03f0d77ca4c6d08eb4bb82",
+    "blocked_reason": null
+  },
+  "task_path": [
+    "ready",
+    "running",
+    "reviewing",
+    "retry_wait",
+    "ready",
+    "running",
+    "reviewing",
+    "retry_wait",
+    "ready",
+    "running",
+    "reviewing",
+    "validating",
+    "integrating",
+    "verified"
+  ],
+  "rounds": [
+    {
+      "sha": "d6fb5ba59b81c637a4972f320477b8c088e7ac8f",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "blocker",
+              "ac_violation": true,
+              "description": "AC-S01.4 위반: 결과 앞뒤의 하이픈을 제거하지 않는다. 구현은 `re.sub(r\"[^0-9A-Za-z가-힣]+\", \"-\", text).lower()`뿐이고 strip(\"-\")이 없다. 그래서 앞뒤에 공백이나 문장부호가 있는 입력은 하이픈이 앞뒤에 남은 채 반환된다."
+            },
+            {
+              "severity": "blocker",
+              "ac_violation": true,
+              "description": "AC-S01.5 위반: 남는 문자가 없는 입력에서 빈 문자열이 아니라 \"-\"를 반환한다. 앞뒤 하이픈 제거가 없는 것과 같은 원인이다."
+            },
+            {
+              "severity": "medium",
+              "ac_violation": false,
+              "description": "AC-S01.6은 형식상 충족하지만 단위 테스트가 'Hello World' 한 케이스뿐이다. AC-S01.2(한글·숫자 보존), AC-S01.3(연속된 기호를 하이픈 하나로 축약), AC-S01.4(앞뒤 하이픈 제거), AC-S01.5(빈 결과)를 검증하지 않아서 위 두 결함을 잡지 못했다. 테스트 docstring에 대응 AC도 적혀 있지 않다(CLAUDE.md 작업 순서 2 위반)."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "함수에 docstring이 없어 허용 문자 범위(ASCII 영숫자와 가~힣 음절만 허용하고, 자모와 비ASCII 라틴 문자는 하이픈으로 바뀐다)가 문서화되어 있지 않다. 동작 자체는 AC-S01.2/3의 해석과 일치하지만, 'é' 같은 문자가 구분자로 처리된다는 점을 명시하면 좋다."
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "high",
+              "ac_violation": true,
+              "description": "치환 후 양끝 하이픈을 제거하지 않아 AC-S01.4를 위반한다. 허용 문자가 하나도 없는 입력에서도 하이픈이 남아 AC-S01.5를 위반한다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.6은 충족한다. 추가된 단위 테스트는 영문 소문자 변환과 공백 한 칸의 치환만 확인하므로, 한글 및 숫자 보존이나 연속 구분자 축약을 독립적으로 검증하기 어렵다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        },
+        "pytest": {
+          "status": "failed",
+          "version": "pytest 9.2.0"
+        },
+        "ruff": {
+          "status": "passed",
+          "version": "ruff 0.17.6"
+        },
+        "pyright": {
+          "status": "passed",
+          "version": "pyright 1.1.414"
+        },
+        "bandit": {
+          "status": "passed",
+          "version": "__main__.py 1.9.4"
+        }
+      }
+    },
+    {
+      "sha": "587b93f827dfb1e239180d2db838a621c4644a07",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.2의 '숫자'를 ASCII 0-9로만 해석했다. 전각 숫자('１')나 아랍-인도 숫자('٣') 같은 유니코드 숫자는 그 밖의 문자로 보고 하이픈으로 바뀐다. 영문자도 ASCII A-Za-z로 한정한 것과 같은 방향이라 일관성은 있고 URL slug로서 타당한 선택이다. 다만 AC 문구만으로는 범위가 명시되지 않으므로 의도를 docstring이나 기준선에 적어 두면 좋다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "NFD로 분해된 한글(예: macOS 파일명에서 온 입력)은 U+1100대 조합형 자모로 들어오므로 가~힣 범위 밖이라 전부 하이픈이 되고, 결과적으로 빈 문자열이나 의미 없는 slug가 나온다. AC 문구('한글 음절(가~힣)')에는 맞으므로 위반은 아니다. 다만 실사용에서 데이터가 조용히 사라지는 경로이므로 NFC 정규화 여부를 결정해 기록할 필요가 있다."
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "high",
+              "ac_violation": true,
+              "description": "AC-S01.2는 숫자의 범위를 ASCII로 제한하지 않지만, 구현은 0~9만 보존합니다. 아랍·인도 숫자와 전각 숫자도 하이픈으로 치환됩니다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        },
+        "pytest": {
+          "status": "passed",
+          "version": "pytest 9.2.0"
+        },
+        "ruff": {
+          "status": "passed",
+          "version": "ruff 0.17.6"
+        },
+        "pyright": {
+          "status": "passed",
+          "version": "pyright 1.1.414"
+        },
+        "bandit": {
+          "status": "passed",
+          "version": "__main__.py 1.9.4"
+        }
+      }
+    },
+    {
+      "sha": "956844a1b015402caa03f0d77ca4c6d08eb4bb82",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "`\\d`(str 패턴)는 유니코드 Nd 범주 전체와 일치하므로 수학 굵은 숫자(𝟏, U+1D7CF) 같은 문자도 보존된다. 반면 위첨자 ²(범주 No)는 하이픈으로 바뀐다. AC-S01.2의 '숫자'는 범위가 모호하고, 구현은 Nd 기준이라는 해석을 주석에 명시했으므로 AC 위반은 아니다. 다만 URL slug에 비 ASCII 숫자를 남기는 것이 제품 의도인지는 기준선에서 확정해 두는 것이 좋다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "NFD로 분해된 한글(예: macOS 파일명에서 온 '한글', 조합형 자모 U+1100대)은 가~힣 음절이 아니므로 전부 하이픈으로 바뀌어 빈 문자열이나 의미 없는 결과가 된다. AC-S01.2가 '음절(가~힣)'만 명시하므로 AC 위반은 아니지만, 실사용 입력에서 데이터가 조용히 사라지는 경로다. NFC 정규화를 할지는 기준선 결정 사항이다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "영문자를 ASCII A-Z/a-z로 한정해 'Café'는 'caf'가 된다(é가 '그 밖의 문자'로 처리되고 끝 하이픈이 제거됨). AC의 '영문자'를 문자 그대로 해석하면 맞는 동작이지만, 테스트로 고정되어 있지 않아 이 동작이 의도인지 드러나지 않는다."
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.2의 ‘숫자’를 유니코드 십진 숫자로 해석하면 AC-S01.1~6을 모두 충족한다. 다만 요구사항과 단위 테스트에는 위 첨자나 원문자 숫자의 처리 기대값이 명시되어 있지 않다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        },
+        "pytest": {
+          "status": "passed",
+          "version": "pytest 9.2.0"
+        },
+        "ruff": {
+          "status": "passed",
+          "version": "ruff 0.17.6"
+        },
+        "pyright": {
+          "status": "passed",
+          "version": "pyright 1.1.414"
+        },
+        "bandit": {
+          "status": "passed",
+          "version": "__main__.py 1.9.4"
+        }
+      }
+    }
+  ],
+  "cross_model": [
+    true,
+    true,
+    true
+  ],
+  "attempts": [
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": true,
+      "model": null,
+      "error": null,
+      "usage": "unknown"
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 7915,
+          "cache_read_input_tokens": 28831,
+          "output_tokens": 2309,
+          "output_tokens_details": {
+            "thinking_tokens": 315
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 7915,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1746,
+              "cache_read_input_tokens": 11952,
+              "cache_creation_input_tokens": 1103,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1103
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.11529020000000001,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 7
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 94150,
+          "cached_input_tokens": 72960,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 751,
+          "reasoning_output_tokens": 0
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    },
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 8,
+          "cache_creation_input_tokens": 9616,
+          "cache_read_input_tokens": 43574,
+          "output_tokens": 2501,
+          "output_tokens_details": {
+            "thinking_tokens": 148
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9616,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 796,
+              "cache_read_input_tokens": 13059,
+              "cache_creation_input_tokens": 1691,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1691
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.1356948,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 7
+      }
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 9006,
+          "cache_read_input_tokens": 28811,
+          "output_tokens": 1752,
+          "output_tokens_details": {
+            "thinking_tokens": 383
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9006,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1209,
+              "cache_read_input_tokens": 11944,
+              "cache_creation_input_tokens": 2202,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 2202
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.11287420000000001,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 7
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 98859,
+          "cached_input_tokens": 76800,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 623,
+          "reasoning_output_tokens": 12
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    },
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 8457,
+          "cache_read_input_tokens": 28147,
+          "output_tokens": 2249,
+          "output_tokens_details": {
+            "thinking_tokens": 376
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 8457,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 983,
+              "cache_read_input_tokens": 12277,
+              "cache_creation_input_tokens": 1314,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1314
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.1182894,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 6
+      }
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 9215,
+          "cache_read_input_tokens": 28842,
+          "output_tokens": 2089,
+          "output_tokens_details": {
+            "thinking_tokens": 563
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9215,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1633,
+              "cache_read_input_tokens": 11965,
+              "cache_creation_input_tokens": 2390,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 2390
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.1212924,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 6
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 77237,
+          "cached_input_tokens": 55936,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 635,
+          "reasoning_output_tokens": 33
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    }
+  ],
+  "progress": {
+    "display": "100.0% (1/1)",
+    "fake": 0
+  },
+  "user_repo_clean": true,
+  "repo_hook_ran": false,
+  "totals": {
+    "agent_calls": 9,
+    "claude_estimated_list_cost_usd": 0.6034,
+    "codex_cost": "unknown (출력에 비용 정보 없음)",
+    "cost_note": "Claude 값은 정가 환산 추정치(costBasis=list). 구독 청구액 아님"
+  }
+}
