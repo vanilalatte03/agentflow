@@ -27,7 +27,7 @@
 | AF-04 | 상태 영속화 | **verified** | 검증 기록 2. 296517f에서 게이트 통과 (스키마 지문, 전이 트리거 시험 포함) |
 | AF-05 | 에이전트 어댑터 | in_progress | Fake, Claude, Codex 어댑터와 공통 계약 테스트, 실제 실행. AC-05.3(보고서, 대시보드의 Fake 구분)이 M5라 그때 판정 |
 | AF-06 | 구현 격리 | **verified** | 검증 기록 4 (296517f) |
-| AF-07 | 독립 리뷰 A/B | in_progress | 교차 모델 리뷰 1회차 지적 반영(3a68cc8). 실제 교차 모델 실행 증거: `docs/evidence/m3/real-run-20261209T081245Z` (Claude A, Codex B, 3회차 전부 기록). 2회차 리뷰 대기 |
+| AF-07 | 독립 리뷰 A/B | in_progress | 교차 모델 리뷰 1회차 지적 반영(3a68cc8). 실제 교차 모델 실행 증거: `docs/evidence/m3/real-run-20261209T152037Z` (D9 대응 후, 복사본을 프로젝트 밖에서 실행. 이전 081245Z는 상위 pyproject 오염 가능성이 있어 대체. 판정 패턴은 같았음). 2회차 리뷰 대기 |
 | AF-08 | 자동 검증 | in_progress | 네 도구, 버전, 로그. 도구별 실패 fixture를 실제 TaskRunner로 시험. 도구 가로채기 우회(B6) 차단. 2회차 리뷰 대기 |
 | AF-09 | 수정 루프 | in_progress | 실제 수정 루프 관찰: 심은 결함 → 두 리뷰와 pytest가 탐지 → 실제 Claude가 2회 수정 → verified. 회차마다 리뷰 A/B와 검사 전체 기록. 2회차 리뷰 대기 |
 | AF-10 | 복구 및 중복 방지 | in_progress | heartbeat, 고아 복구, SIGKILL 복구(1지점) 구현. 리뷰에서 AC-10.3, 10.4, 10.5 미충족 판정 (검증 기록 4의 AF-10 목록, M4) |
