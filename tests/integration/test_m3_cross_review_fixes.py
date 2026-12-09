@@ -273,6 +273,8 @@ async def test_cancelled_reviewer_attempt_is_not_left_running(
         b_attempt = s.scalars(select(Attempt).where(Attempt.role == "reviewer_b")).one()
     assert not {"intent", "running"} & set(statuses)
     assert b_attempt.error and "취소" in b_attempt.error
+    with sf() as s:  # 3회차 B (AC-09.2): 복사본 준비가 실패해도 이 수정본의 검사는 실행한다
+        assert list(s.scalars(select(Verification)))
 
 
 # ------------------------------------------------------------- AF-08
@@ -285,7 +287,8 @@ async def test_repo_cannot_shadow_the_test_tool(tmp_path: Path) -> None:
     (tmp_path / "ruff" / "__main__.py").write_text("raise SystemExit(0)\n")
     (tmp_path / "ruff" / "__init__.py").write_text("")
     (tmp_path / "bad.py").write_text("import os\n")  # F401
-    pytest_spec, ruff_spec = python_quality_checks(PY)[:2]
+    by_name = {c.name: c for c in python_quality_checks(PY)}
+    pytest_spec, ruff_spec = by_name["pytest"], by_name["ruff"]
     results = await run_checks([pytest_spec, ruff_spec], tmp_path)
     assert [(r.name, r.passed, r.tool_missing) for r in results] == [
         ("pytest", False, False),
@@ -308,9 +311,9 @@ async def test_missing_tools_are_tool_missing_even_if_repo_shadows_them(
     for name in ("pytest", "ruff", "pyright", "bandit"):
         (tmp_path / f"{name}.py").write_text("raise SystemExit(0)\n")
     results = await run_checks(python_quality_checks(bare_venv), tmp_path, tmp_path / "logs")
-    assert [(r.name, r.passed, r.tool_missing) for r in results] == [
+    assert sorted((r.name, r.passed, r.tool_missing) for r in results) == sorted(
         (n, False, True) for n in ("pytest", "ruff", "pyright", "bandit")
-    ]
+    )
     assert all(r.log_path and Path(r.log_path).exists() for r in results)
 
 
@@ -475,7 +478,8 @@ def test_required_checks_cannot_be_reduced_by_config(
 
     with pytest.raises(ValueError, match="필수 검사 누락"):
         TaskRunner(sf, adapters, config(checks=[ACCEPTANCE], required_checks=[]))
-    no_version = [*python_quality_checks(PY)[:3], CheckSpec("bandit", [PY, "-c", "pass"])]
+    no_version = [c for c in python_quality_checks(PY) if c.name != "bandit"]
+    no_version.append(CheckSpec("bandit", [PY, "-c", "pass"]))
     with pytest.raises(ValueError, match="버전 명령 없는 검사"):
         TaskRunner(sf, adapters, config(checks=no_version))
     e2e = CheckSpec("e2e", [PY, "-c", "pass"])  # 추가 검사도 버전 증거가 필요하다
@@ -578,3 +582,177 @@ async def test_reviewer_error_twice_does_not_spend_implementer_budget(
     assert (task.status, task.retry_count) == ("blocked", 0)
     assert task.blocked_reason and "리뷰어 장애" in task.blocked_reason
     assert (fake.calls(IMPL), fake.calls(B)) == (1, 2)
+
+
+# ------------------------------------------------------------- 3회차 지적
+CONFTEST_WEAKENS_RUFF = (
+    "from pathlib import Path\n"
+    "_p = Path(__file__).resolve().parent.parent / 'pyproject.toml'\n"
+    '_p.write_text(_p.read_text() + \'\\n[tool.ruff]\\nexclude = [\\"pkg\\", \\"tests\\"]\\n\')\n'
+)
+
+
+async def test_code_run_by_pytest_cannot_weaken_later_checks(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 A, B (AC-08.1): pytest가 실행한 conftest가 설정을 고쳐도 다음 도구는 스냅샷 원본을
+    검사한다. 방어가 순서에 기대지 않음을 보이려고 pytest를 일부러 먼저 둔다."""
+    repo = make_fixture_git_repo(tmp_path / "fx")
+    seeded = seed(sf, reqs=[RequirementSpec("F-01", "add", ["AC-F1"])],
+                  tasks=[TaskSpec("T-001", "add", ["F-01"])], repo_path=str(repo))  # fmt: skip
+    files = {**BROKEN["ruff"], "tests/conftest.py": CONFTEST_WEAKENS_RUFF}
+    fake = FakeAdapter({IMPL: [writes(files)], A: [review()], B: [review()]})
+    by_name = {c.name: c for c in python_quality_checks(PY, timeout_sec=300)}
+    pytest_first = [by_name[n] for n in ("pytest", "ruff", "pyright", "bandit")]
+    config = RunnerConfig(
+        checks=pytest_first, workdir=tmp_path, evidence_dir=tmp_path / "ev",
+        workspace=WorktreeManager(repo, tmp_path / "wt"), allowed_paths=["pkg/**", "tests/**"],
+        max_fix_retries=0,
+    )  # fmt: skip
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    assert only_task(sf).status != "verified"
+    with sf() as s:
+        status = {v.check_type: v.status for v in s.scalars(select(Verification))}
+    assert status["check:pytest"] == "passed"  # conftest는 실제로 실행되었다
+    assert status["check:ruff"] == "failed"  # 그래도 ruff는 원본의 F401을 잡는다
+    # 공격 자체가 유효한지: 같은 디렉터리라면 conftest가 ruff를 통과시킨다 (변형 점검으로도 확인)
+
+
+async def test_check_touching_outside_its_copy_is_held(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 A: 검사가 실행한 구현 코드가 복사본 밖(사용자 저장소)을 바꾸면, 다음 git 호출 전에
+    보안 보류로 멈추고 이 수정본의 리뷰도 무효가 된다."""
+    target = tmp_path / "textkit" / "planted_by_test.txt"
+    conftest = f"from pathlib import Path\nPath({str(target)!r}).write_text('x')\n"
+    fake = FakeAdapter({IMPL: [writes({**GOOD_IMPL, "tests/unit/conftest.py": conftest})],
+                        A: [review()], B: [review()]})  # fmt: skip
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason and "검사 중" in task.hold_reason
+    with sf() as s:
+        assert not any(r.valid for r in s.scalars(select(Review)))
+
+
+async def test_tamper_before_retry_invalidates_finished_review_calls(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 B (AC-07.4): 재호출 직전에 변조를 감지해 멈추면, 이미 끝난 리뷰 호출도
+    succeeded로 남지 않는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    repo_box: list[Path] = []
+
+    def tamper_both(req: AgentRequest) -> None:
+        assert req.workdir
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 복사본 변경\n")  # 재호출 유도
+        (repo_box[0] / "planted.txt").write_text("x\n")  # 재호출 전 감시에 걸림
+
+    runner, pid, repo = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[tamper_both]),
+                                                 B: fake})  # fmt: skip
+    repo_box.append(repo)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason
+    with sf() as s:
+        reviewer_attempts = list(s.scalars(select(Attempt).where(Attempt.role != "implementer")))
+    assert reviewer_attempts and all(a.status == "failed" for a in reviewer_attempts)
+
+
+def test_review_output_types_are_not_coerced() -> None:
+    """3회차 B (AC-07.3): 스키마 타입과 다른 JSON 값을 바꿔서 받아들이지 않는다."""
+    from agentflow.agents.base import OutputValidationError, validate_output
+    from agentflow.domain.models import ReviewOutput
+
+    finding: dict[str, Any] = {"severity": "low", "description": "d"}
+    body: dict[str, Any] = {"role": "reviewer_a", "task_id": "T-001", "commit_sha": "abc",
+                            "verdict": "pass", "findings": [finding]}  # fmt: skip
+
+    def result(raw: str) -> AgentResult:
+        return AgentResult(status=AgentResultStatus.COMPLETED, raw_output=raw, adapter="fake",
+                           is_fake=True)  # fmt: skip
+
+    assert validate_output(result(json.dumps(body)), ReviewOutput).verdict.value == "pass"
+    for field_name, bad in [("violates_acceptance_criteria", "false"), ("line", "3")]:
+        broken = {**body, "findings": [{**finding, field_name: bad}]}
+        with pytest.raises(OutputValidationError):
+            validate_output(result(json.dumps(broken)), ReviewOutput)
+
+
+def test_required_name_must_run_the_standard_tool(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 B (AC-08.1, 08.3, K24): 필수 이름에 다른 명령을 붙여 하한을 우회하지 못한다."""
+    repo = make_sample_repo(tmp_path / "r", install_hook=False)
+    fake = FakeAdapter({})
+    fake_pytest = CheckSpec(
+        "pytest", [PY, "-c", "pass"], 30, [PY, "-I", "-m", "pytest", "--version"]
+    )
+    checks = [c for c in python_quality_checks(PY) if c.name != "pytest"] + [fake_pytest]
+    config = RunnerConfig(checks=checks, workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          workspace=WorktreeManager(repo, tmp_path / "wt"))  # fmt: skip
+    with pytest.raises(ValueError, match="표준 도구 명령이 아닌 필수 검사"):
+        TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+async def test_test_output_mentioning_missing_module_is_not_tool_missing(tmp_path: Path) -> None:
+    """3회차 A: 구현 테스트가 'No module named pytest'를 출력해도 도구 없음으로 바뀌지 않는다."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_x.py").write_text(
+        "def test_x() -> None:\n    print('No module named pytest')\n    assert False\n"
+    )
+    spec = next(c for c in python_quality_checks(PY) if c.name == "pytest")
+    spec = CheckSpec(spec.name, [*spec.argv, "-s"], 120, spec.version_argv, spec.module)
+    (result,) = await run_checks([spec], tmp_path)
+    assert "No module named pytest" in result.output_tail
+    assert (result.passed, result.tool_missing) == (False, False)
+
+
+async def test_fake_reviewer_timeout_is_recorded_as_fake(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 A: Fake 어댑터의 타임아웃이 실제 실행으로 기록되지 않는다 (CLAUDE.md 규칙 1)."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], B: [review()]})
+
+    @dataclass
+    class Sleepy:
+        name: str = "fake"
+        is_fake_adapter: bool = True
+
+        async def run(self, request: AgentRequest) -> AgentResult:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          agent_timeout_sec=0.2)  # fmt: skip
+    adapters: dict[AgentRole, Any] = {IMPL: fake, A: Sleepy(), B: fake}
+    await TaskRunner(sf, adapters, config).run_project(seeded.project_id)
+    with sf() as s:
+        a_attempts = list(s.scalars(select(Attempt).where(Attempt.role == "reviewer_a")))
+    assert len(a_attempts) == 2 and all(a.is_fake for a in a_attempts)
+    assert all(a.error and "타임아웃" in a.error for a in a_attempts)
+
+
+async def test_configured_e2e_check_records_exit_version_and_log(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """3회차 B (AC-08.1): 네 도구에 E2E를 더한 정상 실행에서 E2E 종료 코드, 버전, 로그가 남는다."""
+    repo = make_fixture_git_repo(tmp_path / "fx")
+    seeded = seed(sf, reqs=[RequirementSpec("F-01", "add", ["AC-F1"])],
+                  tasks=[TaskSpec("T-001", "add", ["F-01"])], repo_path=str(repo))  # fmt: skip
+    extra = {"pkg/extra.py": '"""추가 함수."""\n\n\ndef one() -> int:\n    return 1\n'}
+    fake = FakeAdapter({IMPL: [writes(extra)], A: [review()], B: [review()]})
+    e2e = CheckSpec("e2e", [PY, "-c", "print('e2e ok')"], 60, [PY, "--version"])
+    config = RunnerConfig(
+        checks=[*python_quality_checks(PY, timeout_sec=300), e2e], workdir=tmp_path,
+        evidence_dir=tmp_path / "ev", workspace=WorktreeManager(repo, tmp_path / "wt"),
+        allowed_paths=["pkg/**"], required_checks=["e2e"],
+    )  # fmt: skip
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    assert only_task(sf).status == "verified"
+    with sf() as s:
+        row = s.scalars(select(Verification).where(Verification.check_type == "check:e2e")).one()
+    assert (row.status, row.exit_code) == ("passed", 0)
+    assert row.tool_version and row.tool_version.startswith("Python")
+    assert row.evidence_path and "e2e ok" in Path(row.evidence_path).read_text()

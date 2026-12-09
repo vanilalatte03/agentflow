@@ -76,7 +76,7 @@ from agentflow.persistence.schema import (
     Verification,
     utcnow,
 )
-from agentflow.quality.checks import CheckSpec, run_checks
+from agentflow.quality.checks import CheckResult, CheckSpec, is_standard_tool_check, run_checks
 
 DEFAULT_RUN_LEASE_SEC = 120.0
 IN_FLIGHT = (
@@ -187,6 +187,13 @@ class TaskRunner:
             if no_version and not config.allow_reduced_checks:
                 # 버전 증거 없이 통과하는 검사를 받지 않는다 (AC-08.1)
                 raise ValueError(f"버전 명령 없는 검사: {no_version}")
+            spoofed = sorted(
+                c.name for c in config.checks
+                if c.name in REQUIRED_CHECKS and not is_standard_tool_check(c)
+            )  # fmt: skip
+            if spoofed and not config.allow_reduced_checks:
+                # 필수 이름에 다른 명령을 붙여 하한을 우회하지 못한다 (3회차 B, K24)
+                raise ValueError(f"표준 도구 명령이 아닌 필수 검사: {spoofed}")
         self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
 
     # ------------------------------------------------------------------ run
@@ -330,34 +337,42 @@ class TaskRunner:
             guard = self._tamper_guard(wt)
             review_failure: str | None = None
             hold = False
+            review_attempts: list[int] = []
             decision, env_error, reviews_fake = GateDecision(passed=False), None, False
             try:
-                decision, env_error, reviews_fake = await self._review(run_id, ctx, sha, guard)
+                decision, env_error, reviews_fake = await self._review(
+                    run_id, ctx, sha, guard, review_attempts
+                )
             except* WorkspaceTamperedError as eg:
                 review_failure, hold = f"리뷰 중 {eg.exceptions[0]} (보안)", True
             except* GitError as eg:  # 변조 사유가 이미 있으면 그쪽을 남긴다
                 review_failure = review_failure or f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
             if review_failure is None and (tamper := guard()) is not None:
                 review_failure, hold = f"리뷰 중 {tamper} (보안)", True
-                # 이미 저장한 이 수정본의 리뷰도 무효다 (AC-07.4, 2회차 B)
-                self._invalidate_reviews(ctx.task_id, sha, review_failure)
-            if review_failure is not None:
+            if hold and review_failure is not None:
+                # 이미 끝난 이 수정본의 리뷰 호출과 저장된 리뷰도 무효다 (AC-07.4, 2, 3회차 B).
                 # 변조가 의심되면 git을 더 부르지 않고 멈춘다 (K10과 같은 원칙)
-                return self._block(run_id, task_id, review_failure, hold=hold)
+                self._invalidate_reviews(ctx.task_id, sha, review_failure, review_attempts)
+                return self._block(run_id, task_id, review_failure, hold=True)
+            if review_failure is not None:
+                # 복사본 준비 실패 같은 환경 오류여도 이 수정본의 검사는 실행한 뒤 멈춘다
+                # (AC-09.2, 3회차 B)
+                env_error = review_failure
 
             # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
             is_fake = impl_result.is_fake or reviews_fake
             # 리뷰 결과와 관계없이 모든 수정본에 자동 검증 전체를 실행한다 (AC-09.2).
             # 리뷰에서 결함이 나와도 검사 결과를 함께 피드백으로 준다.
             try:
-                check_dir = await asyncio.to_thread(self._export, sha)
+                gate = await self._validate(run_id, ctx, sha, is_fake)
             except GitError as exc:
                 return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
-            try:
-                gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
-            finally:
-                if check_dir is not None:  # 다 쓴 복사본은 지운다 (2회차 A)
-                    await asyncio.to_thread(shutil.rmtree, check_dir, True)
+            if (tamper := guard()) is not None:
+                # 검사(pytest)는 구현 코드를 실행한다. 그 코드가 복사본 밖을 바꿨는지 본다.
+                # 다음 반복의 git 호출 전에 확인해야 기준선에 흡수되지 않는다 (3회차 A)
+                reason = f"검사 중 {tamper} (보안)"
+                self._invalidate_reviews(ctx.task_id, sha, reason, review_attempts)
+                return self._block(run_id, task_id, reason, hold=True)
             if env_error is not None:
                 # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
                 return self._block(run_id, task_id, env_error)
@@ -423,8 +438,12 @@ class TaskRunner:
 
         return check
 
-    def _invalidate_reviews(self, task_id: int, sha: str, reason: str) -> None:
+    def _invalidate_reviews(
+        self, task_id: int, sha: str, reason: str, attempt_ids: Sequence[int] = ()
+    ) -> None:
         with self._sf.begin() as s:
+            for aid in attempt_ids:  # 리뷰 행이 저장되기 전에 멈춘 호출도 무효로 남긴다
+                _mark_attempt_invalid(s, aid, reason)
             rows = s.scalars(
                 select(Review).where(
                     Review.task_id == task_id, Review.expected_sha == sha, Review.valid.is_(True)
@@ -711,7 +730,7 @@ class TaskRunner:
                 raw_output=None,
                 error="에이전트 호출 타임아웃",
                 adapter=adapter.name,
-                is_fake=False,
+                is_fake=bool(getattr(adapter, "is_fake_adapter", False)),  # 3회차 A
             )
         except Exception as exc:
             # 어댑터의 예상 못 한 예외(실행 권한 오류 등)가 실행 전체를 죽이지 않게
@@ -761,6 +780,7 @@ class TaskRunner:
         ctx: _TaskContext,
         sha: str,
         guard: Callable[[], str | None] = lambda: None,
+        attempt_log: list[int] | None = None,
     ) -> tuple[GateDecision, str | None, bool]:
         """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2).
 
@@ -785,18 +805,23 @@ class TaskRunner:
                 # git과 전체 해시는 동기 작업이라 스레드에서 돌린다. 다른 리뷰어의 파이프
                 # 읽기와 하트비트를 막지 않기 위함이다 (2회차 A).
                 copy_dir = await asyncio.to_thread(self._export, sha)
-                before = await asyncio.to_thread(tree_hash, copy_dir) if copy_dir else None
-                result, attempt_id = await self._call_agent(
-                    run_id, ctx, role, prompt, workdir=str(copy_dir) if copy_dir else None
-                )
                 try:
-                    changed = copy_dir is not None and (
-                        await asyncio.to_thread(tree_hash, copy_dir) != before
+                    before = await asyncio.to_thread(tree_hash, copy_dir) if copy_dir else None
+                    result, attempt_id = await self._call_agent(
+                        run_id, ctx, role, prompt, workdir=str(copy_dir) if copy_dir else None
                     )
-                except Exception:
-                    changed = True
-                if copy_dir is not None:  # 다 쓴 복사본은 지운다 (2회차 A)
-                    await asyncio.to_thread(shutil.rmtree, copy_dir, True)
+                    if attempt_log is not None:
+                        attempt_log.append(attempt_id)
+                    try:
+                        changed = copy_dir is not None and (
+                            await asyncio.to_thread(tree_hash, copy_dir) != before
+                        )
+                    except Exception:  # 복사본을 읽지 못하면 변경으로 본다 (A3)
+                        changed = True
+                finally:
+                    # 다 쓴 복사본은 지운다. 취소되어도 남기지 않는다 (2, 3회차 A)
+                    if copy_dir is not None:
+                        await asyncio.to_thread(shutil.rmtree, copy_dir, True)
                 tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None
                 retryable = result.status is AgentResultStatus.ERROR or tampered is not None
                 if round_no == 1 and retryable:
@@ -889,17 +914,26 @@ class TaskRunner:
         return evaluate_reviews(parsed), env_error, any_fake
 
     async def _validate(
-        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool, cwd: Path | None
+        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool
     ) -> list[Finding] | str | None:
         """None = 통과, list = 실패 결함, 'env_error' = 도구 없음.
 
-        작업 공간이 있으면 스냅샷 SHA를 풀어 낸 복사본에서 검사한다.
+        작업 공간이 있으면 검사마다 스냅샷 SHA를 새로 풀어 낸 복사본에서 실행한다.
+        pytest는 구현 코드를 실행하므로, 같은 복사본을 쓰면 그 코드가 설정 파일을 고쳐
+        다음 도구를 속일 수 있다. 각 결과가 정말 그 SHA의 내용에 대한 것이게 한다 (3회차 A, B).
         """
         # 같은 SHA를 다시 검사해도 이전 로그를 덮지 않는다 (M3 리뷰 지적)
         log_dir = (
             self._config.evidence_dir / ctx.key / f"{run_id}-{sha[:12]}-{uuid.uuid4().hex[:8]}"
         )
-        results = await run_checks(self._config.checks, cwd or self._config.workdir, log_dir)
+        results: list[CheckResult] = []
+        for spec in self._config.checks:
+            cwd = await asyncio.to_thread(self._export, sha)
+            try:
+                results += await run_checks([spec], cwd or self._config.workdir, log_dir)
+            finally:
+                if cwd is not None:
+                    await asyncio.to_thread(shutil.rmtree, cwd, True)
         with self._sf.begin() as s:
             baseline_id = s.get_one(Task, ctx.task_id).baseline_id
             for r in results:

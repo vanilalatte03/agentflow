@@ -39,7 +39,9 @@ def validate_output[M: BaseModel](result: AgentResult, model: type[M]) -> M:
         data: object = json.loads(result.raw_output)
     except json.JSONDecodeError as exc:
         raise OutputValidationError(f"JSON 파싱 실패: {exc.msg}") from exc
+    del data  # JSON 문법만 먼저 확인한다
     try:
-        return model.model_validate(data)
+        # strict: "false" 같은 문자열을 bool로 바꾸는 느슨한 변환을 하지 않는다 (AC-07.3, 3회차 B)
+        return model.model_validate_json(result.raw_output, strict=True)
     except ValidationError as exc:
         raise OutputValidationError(f"스키마 불일치: {exc.error_count()}개 오류") from exc

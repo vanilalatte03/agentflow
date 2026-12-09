@@ -111,8 +111,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                check_dir = await asyncio.to_thread(self._export, sha)\n",
-        "                check_dir = wt.path if wt else None\n",
+        "            cwd = await asyncio.to_thread(self._export, sha)\n            try:",
+        "            cwd = None\n            try:",
         "작업 worktree에서 검사",
     ),
     (
@@ -337,7 +337,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         CHECKS,
-        'and f"No module named {module}" in text',
+        'and lines[0].endswith(f"No module named {spec.argv[2]}")',
         "and False",
         "모듈 없음을 일반 실패로",
     ),
@@ -417,7 +417,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     # M3 교차 모델 리뷰 2회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round2)
     (
         RUNNER,
-        "                self._invalidate_reviews(ctx.task_id, sha, review_failure)",
+        "                self._invalidate_reviews("
+        "ctx.task_id, sha, review_failure, review_attempts)",
         "                pass",
         "R2 변조 후 리뷰 유효 유지",
     ),
@@ -456,6 +457,61 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                    await asyncio.to_thread(shutil.rmtree, copy_dir, True)",
         "                    pass",
         "R2 리뷰 복사본 방치",
+    ),
+    # M3 교차 모델 리뷰 3회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round3)
+    (
+        RUNNER,
+        "            cwd = await asyncio.to_thread(self._export, sha)\n            try:\n"
+        "                results += await run_checks("
+        "[spec], cwd or self._config.workdir, log_dir)\n"
+        "            finally:\n                if cwd is not None:\n"
+        "                    await asyncio.to_thread(shutil.rmtree, cwd, True)\n",
+        "            cwd = self.__dict__.setdefault("
+        "sha, await asyncio.to_thread(self._export, sha))\n"
+        "            results += await run_checks([spec], cwd or self._config.workdir, log_dir)\n",
+        "R3 검사들이 복사본 공유",
+    ),
+    (
+        RUNNER,
+        "            if (tamper := guard()) is not None:",
+        "            if False:",
+        "R3 검사 후 감시 제거",
+    ),
+    (
+        RUNNER,
+        "                env_error = review_failure\n",
+        "                return self._block(run_id, task_id, review_failure)\n",
+        "R3 복사본 준비 실패 시 검사 생략",
+    ),
+    (
+        RUNNER,
+        "                        attempt_log.append(attempt_id)",
+        "                        pass",
+        "R3 재호출 전 변조 시 끝난 호출 유효",
+    ),
+    (
+        RUNNER,
+        'is_fake=bool(getattr(adapter, "is_fake_adapter", False)),  # 3회차 A',
+        "is_fake=False,",
+        "R3 Fake 타임아웃을 실제로",
+    ),
+    (
+        "src/agentflow/agents/base.py",
+        "model.model_validate_json(result.raw_output, strict=True)",
+        "model.model_validate_json(result.raw_output, strict=False)",
+        "R3 느슨한 타입 변환",
+    ),
+    (
+        RUNNER,
+        "            if spoofed and not config.allow_reduced_checks:",
+        "            if False:",
+        "R3 필수 이름 명령 위조 허용",
+    ),
+    (
+        CHECKS,
+        'module_missing = code == _MISSING_EXIT and f"{_MISSING_MARK}{spec.module}" in text',
+        'module_missing = not passed and f"No module named {spec.module}" in text',
+        "R3 출력 문구로 도구 없음 판정",
     ),
 ]
 

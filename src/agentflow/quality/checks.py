@@ -97,9 +97,18 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
         log_path = await asyncio.to_thread(_write_log, log_dir, spec.name, text)
     code = proc.returncode
     passed = (not timed_out) and code == 0
-    # 파이썬 모듈 도구가 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적)
-    module = spec.module or (spec.argv[2] if len(spec.argv) > 2 and spec.argv[1] == "-m" else None)
-    module_missing = not passed and module is not None and f"No module named {module}" in text
+    # 파이썬 모듈 도구가 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적).
+    # 검사 출력에는 구현 코드의 출력도 섞이므로 문구만으로 판정하지 않는다 (3회차 A).
+    if spec.module is not None:  # 실행기: 전용 종료 코드와 표식
+        module_missing = code == _MISSING_EXIT and f"{_MISSING_MARK}{spec.module}" in text
+    elif len(spec.argv) > 2 and spec.argv[1] == "-m":  # `python -m X`: 그 한 줄만 나온다
+        lines = text.strip().splitlines()
+        module_missing = (
+            not passed and len(lines) == 1
+            and lines[0].endswith(f"No module named {spec.argv[2]}")
+        )  # fmt: skip
+    else:
+        module_missing = False
     return CheckResult(spec.name, passed, code, timed_out, module_missing, duration, text,
                        log_path)  # fmt: skip
 
@@ -135,17 +144,31 @@ async def _tool_version(spec: CheckSpec) -> str | None:
 # 진짜 pytest 대신 실행되어 게이트를 통과시킬 수 있었다. -I로 띄워 현재 디렉터리와
 # PYTHON* 환경 변수를 뺀다. 그러면 도구는 설치된 위치에서만 찾아진다.
 # 저장소 코드는 경로 맨 뒤에 붙여 import는 되지만 설치된 패키지를 덮지는 못한다.
+_MISSING_EXIT = 127
+_MISSING_MARK = "[agentflow-launcher] No module named "
 _LAUNCHER = """\
 import importlib.util, os, runpy, sys
 m = sys.argv[1]
 s = importlib.util.find_spec(m)  # -I라서 현재 디렉터리는 찾는 범위에 없다
 if s is None:
-    print(f"No module named {m} (설치된 도구 없음)")
+    print("[agentflow-launcher] No module named " + m)
     sys.exit(127)
 sys.argv = [s.origin or m, *sys.argv[2:]]
 sys.path.append(os.getcwd())
 runpy.run_module(m, run_name="__main__", alter_sys=True)
 """
+
+
+def is_standard_tool_check(spec: CheckSpec) -> bool:
+    """이름과 같은 도구 모듈을 실행기로 돌리고, 같은 인터프리터로 그 도구의 버전을 묻는가."""
+    a = spec.argv
+    return (
+        spec.module == spec.name
+        and len(a) >= 6
+        and a[1:5] == ["-I", "-B", "-c", _LAUNCHER]
+        and a[5] == spec.name
+        and spec.version_argv == [a[0], "-I", "-m", spec.name, "--version"]
+    )
 
 
 def python_module_check(
@@ -170,11 +193,14 @@ def python_quality_checks(python: str, timeout_sec: float = 600.0) -> list[Check
     def mod(name: str, *args: str) -> CheckSpec:
         return python_module_check(name, python, name, args, timeout_sec)
 
+    # 대상 코드를 실행하지 않는 정적 검사를 먼저, 대상 코드를 실행하는 pytest를 마지막에 둔다.
+    # 검사마다 새 복사본을 쓰지만, 복사본 밖(같은 OS 사용자 설정 등)의 흔적이 같은 회차의
+    # 다른 검사에 닿지 않게 하기 위함이다 (3회차 A, K25).
     return [
-        mod("pytest", "-q", "-p", "no:cacheprovider"),
         mod("ruff", "check", "--no-cache", "."),
         mod("pyright", "."),
         mod("bandit", "-q", "-r", ".", "-x", "./tests"),
+        mod("pytest", "-q", "-p", "no:cacheprovider"),
     ]
 
 

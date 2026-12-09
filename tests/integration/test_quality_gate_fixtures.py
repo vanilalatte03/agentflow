@@ -58,7 +58,8 @@ async def test_clean_repo_passes_every_tool_and_records_versions(tmp_path: Path)
     """AC-08.1: 네 도구를 모두 실행하고 종료 코드, 버전, 로그 경로를 남긴다."""
     repo = make_repo(tmp_path / "clean")
     results = await run_checks(python_quality_checks(sys.executable), repo, tmp_path / "logs")
-    assert [r.name for r in results] == ["pytest", "ruff", "pyright", "bandit"]
+    # 대상 코드를 실행하는 pytest는 정적 검사 뒤에 둔다 (3회차 A)
+    assert [r.name for r in results] == ["ruff", "pyright", "bandit", "pytest"]
     for r in results:
         assert r.passed, (r.name, r.output_tail[-300:])
         assert r.exit_code == 0

@@ -1,0 +1,79 @@
+{
+  "_meta": {
+    "commit_sha": "19c21adac7b7d3567070730e5fa7a1fa10b1af90",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 15,
+    "duration_ms": 91524,
+    "estimated_list_cost_usd": 0.8216535999999999,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "19c21adac7b7d3567070730e5fa7a1fa10b1af90",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 353,
+        "description": "자동 검증 4개 도구가 하나의 export 복사본(check_dir)에서 순서대로 실행되고, 그 순서는 pytest가 먼저다(quality/checks.py:173-178). pytest는 구현 에이전트가 쓴 코드(conftest.py, 테스트 모듈)를 실행한다. 그래서 그 코드가 check_dir 안의 파일을 지우거나 고칠 수 있다. 예를 들어 pyproject.toml에 ruff exclude나 pyright typeCheckingMode=off를 넣거나, bandit에 걸리는 파일을 지울 수 있다. 그러면 ruff, pyright, bandit은 스냅샷과 다른 내용을 검사한다. 그런데도 Verification 행은 check:ruff/pyright/bandit=passed와 commit_sha=sha를 기록한다(runner.py:905-919). 검사 사이에 tree_hash로 비교하지도 않고 검사마다 새 복사본을 쓰지도 않는다. 구현자가 정적 검사 게이트를 우회할 수 있는 경로이고, 성격은 이미 고친 B6(모듈 가로채기)와 같다. 따라서 '해당 SHA에 대해 도구가 통과했다'는 증거를 믿을 수 없다.",
+        "evidence": "runner.py:352-360은 check_dir 하나를 export한 뒤 _validate로 run_checks(self._config.checks, cwd ...)를 실행한다. checks.py:188-189는 같은 cwd에서 for 문으로 순차 실행한다. checks.py:174는 pytest를 목록 첫 번째로 둔다.",
+        "suggested_test": "허용 경로 안에 conftest.py를 두는 fixture를 만든다. 이 conftest가 pytest 세션 시작 시 bandit 위반 파일을 지우거나 pyproject.toml에 [tool.ruff] exclude=['*']를 추가하게 한다. 이 상태에서 TaskRunner를 돌렸을 때 게이트가 통과하지 않아야 한다. 해결책은 검사마다 새 export를 쓰거나 검사 전후 tree_hash가 달라지면 실패로 처리하는 것이다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 357,
+        "description": "구현자가 쓴 코드는 검사(pytest) 단계에서 실행되지만, 그 앞뒤로는 _tamper_guard 같은 무결성 검사가 없다. 구현 에이전트 호출과 리뷰 단계에는 공유 .git, 사용자 저장소, 구현 worktree 지문을 앞뒤로 비교한다(295-312, 330-343). 그런데 _validate 뒤에는 이 비교 없이 곧바로 통합과 verified로 가거나, continue로 다음 반복에 들어간다. 다음 반복에서는 _prepare_workspace가 is_dirty(git status)를 먼저 부르고 그 뒤에 기준 지문(git_before)을 새로 잡는다. 그래서 테스트 코드가 .git/config나 info/attributes에 심은 변경, 또는 구현 worktree를 바꾼 흔적이 기준선에 흡수되어 감지되지 않는다. K10 원칙('git 호출 전에 지문 비교')이 이 경로에서는 지켜지지 않는다.",
+        "evidence": "runner.py:356-360 _validate 뒤에 guard() 호출이 없다. 다음 반복은 runner.py:280 _prepare_workspace → repo.py:278 is_dirty 순서로 실행되고, 그다음 287에서 git_before를 잡는다.",
+        "suggested_test": "테스트 코드가 검사 중에 공유 .git/config에 값을 쓰는 fixture를 만든다. 이때 작업이 hold와 함께 blocked가 되는지, 그리고 그 뒤 git 호출이 일어나지 않는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 102,
+        "description": "도구가 없는지는 검사 출력에 'No module named <module>'이라는 문자열이 있는지로 판정한다. 그런데 이 출력에는 구현자 테스트의 출력도 섞인다. 예를 들어 pytest에서 실패한 테스트가 그 문구를 출력하면, 일반 실패가 tool_missing으로 바뀐다. 그러면 runner.py:364-365에서 '필수 검사 도구 없음'으로 차단(BLOCKED)된다. 재시도 루프로 가야 할 결함이 환경 오류로 잘못 분류되는 것이다(통과로 새지는 않음). 판정을 런처의 종료 코드 127과 런처 전용 표식으로 좁히는 것이 안전하다.",
+        "evidence": "checks.py:101-102 module_missing = not passed and module is not None and f\"No module named {module}\" in text",
+        "suggested_test": "print('No module named pytest') 후 assert False 하는 테스트가 있는 fixture를 만든다. 이 경우 tool_missing=False이고 작업은 RETRY_WAIT로 가야 한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 789,
+        "description": "리뷰어 호출(_call_agent)이 CancelledError로 끝나면 copy_dir가 지워지지 않고 runtime/exports 아래에 남는다. 다른 리뷰어의 예외로 TaskGroup이 취소하는 경우가 여기에 해당한다. rmtree가 try/finally로 감싸져 있지 않기 때문이다. 실행이 잘못되지는 않지만, 남은 복사본은 이후 리뷰어가 절대 경로로 읽을 수 있는 잔여물이 된다.",
+        "evidence": "runner.py:787-799는 export → _call_agent → rmtree 순서이고, _call_agent의 CancelledError는 다시 raise된다(701-707).",
+        "suggested_test": "한 리뷰어가 예외를 던지게 한 뒤 다른 리뷰어의 export 디렉터리가 정리되었는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 714,
+        "description": "타임아웃 결과는 어댑터 종류와 관계없이 is_fake=False로 기록된다. 바로 아래 일반 예외 경로(724)에서는 is_fake_adapter를 보는데, 이와 일관되지 않는다. 그래서 Fake 리뷰어가 타임아웃되면 그 시도가 실제 실행으로 기록될 수 있다. CLAUDE.md 규칙 1(Fake 결과를 실제로 보고하지 않음)에 비춰 고치는 것이 좋다.",
+        "evidence": "runner.py:708-715 except TimeoutError: AgentResult(..., is_fake=False)",
+        "suggested_test": "느린 FakeAdapter로 타임아웃을 일으킨 뒤 Attempt.is_fake가 True인지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
