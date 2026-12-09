@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import os
 import signal
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,7 +26,13 @@ class CheckSpec:
     argv: list[str]
     timeout_sec: float = 600.0
     version_argv: list[str] | None = None
-    """도구 버전을 묻는 명령. 결과를 증거에 함께 남긴다 (AC-08.1)."""
+    """도구 버전을 묻는 명령. 결과를 증거에 함께 남긴다 (AC-08.1).
+
+    검사 대상 밖의 빈 임시 디렉터리에서 실행한다. 종료 코드가 0이 아니거나 출력이 비면
+    버전 증거가 없는 것이므로 도구 없음으로 본다 (M3 교차 리뷰 B4).
+    """
+    module: str | None = None
+    """파이썬 모듈로 실행하는 도구의 모듈 이름. 미설치 판정에 쓴다."""
 
 
 @dataclass(frozen=True)
@@ -64,8 +71,14 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,  # 시간 초과 시 손자 프로세스까지 정리하기 위함
         )
-    except FileNotFoundError:
-        return CheckResult(spec.name, False, None, False, True, 0, f"도구 없음: {spec.argv[0]}")
+    except OSError as exc:
+        # 없는 경로뿐 아니라 실행 권한 없음 등 실행 자체가 안 되는 경우도 도구 없음이다.
+        # 실행기가 예외로 죽지 않게 하고 로그 경로도 남긴다 (M3 교차 리뷰 A4).
+        text = f"도구 실행 불가: {spec.argv[0]} ({type(exc).__name__}: {exc.strerror or exc})"
+        log_path = (
+            await asyncio.to_thread(_write_log, log_dir, spec.name, text) if log_dir else None
+        )
+        return CheckResult(spec.name, False, None, False, True, 0, text, log_path)
     timed_out = False
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=spec.timeout_sec)
@@ -84,28 +97,68 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
         log_path = await asyncio.to_thread(_write_log, log_dir, spec.name, text)
     code = proc.returncode
     passed = (not timed_out) and code == 0
-    # `python -m 도구`에서 모듈이 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적)
-    module_missing = (
-        not passed and len(spec.argv) > 2 and spec.argv[1] == "-m"
-        and f"No module named {spec.argv[2]}" in text
-    )  # fmt: skip
+    # 파이썬 모듈 도구가 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적)
+    module = spec.module or (spec.argv[2] if len(spec.argv) > 2 and spec.argv[1] == "-m" else None)
+    module_missing = not passed and module is not None and f"No module named {module}" in text
     return CheckResult(spec.name, passed, code, timed_out, module_missing, duration, text,
                        log_path)  # fmt: skip
 
 
-async def _tool_version(spec: CheckSpec, cwd: Path) -> str | None:
+async def _tool_version(spec: CheckSpec) -> str | None:
+    """버전 문자열. 확인할 수 없으면 None (종료 코드가 0이 아니거나 출력이 비었을 때)."""
     if spec.version_argv is None:
         return None
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *spec.version_argv, cwd=cwd,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        )  # fmt: skip
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
-    except (OSError, TimeoutError):
-        return None
+    # 검사 대상 저장소의 파일이 버전 조회에 끼어들지 않게 빈 디렉터리에서 묻는다 (B6)
+    with tempfile.TemporaryDirectory(prefix="agentflow-ver-") as neutral:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *spec.version_argv, cwd=neutral,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )  # fmt: skip
+        except OSError:
+            return None
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+            return None
+    if proc.returncode != 0:
+        return None  # 오류 메시지를 버전으로 저장하지 않는다 (B4)
     lines = out.decode(errors="replace").strip().splitlines()
     return lines[0][:200] if lines else None
+
+
+# 검사 대상 저장소가 도구 모듈을 가로채지 못하게 하는 실행기 (M3 교차 리뷰 B6).
+# `python -m pytest`는 현재 디렉터리를 모듈 경로 맨 앞에 넣으므로 저장소의 pytest.py가
+# 진짜 pytest 대신 실행되어 게이트를 통과시킬 수 있었다. -I로 띄워 현재 디렉터리와
+# PYTHON* 환경 변수를 뺀다. 그러면 도구는 설치된 위치에서만 찾아진다.
+# 저장소 코드는 경로 맨 뒤에 붙여 import는 되지만 설치된 패키지를 덮지는 못한다.
+_LAUNCHER = """\
+import importlib.util, os, runpy, sys
+m = sys.argv[1]
+s = importlib.util.find_spec(m)  # -I라서 현재 디렉터리는 찾는 범위에 없다
+if s is None:
+    print(f"No module named {m} (설치된 도구 없음)")
+    sys.exit(127)
+sys.argv = [s.origin or m, *sys.argv[2:]]
+sys.path.append(os.getcwd())
+runpy.run_module(m, run_name="__main__", alter_sys=True)
+"""
+
+
+def python_module_check(
+    name: str, python: str, module: str, args: Sequence[str], timeout_sec: float = 600.0
+) -> CheckSpec:
+    """설치된 파이썬 모듈 도구를 검사 대상에 가로채이지 않게 실행하는 검사."""
+    return CheckSpec(
+        name,
+        [python, "-I", "-B", "-c", _LAUNCHER, module, *args],
+        timeout_sec,
+        [python, "-I", "-m", module, "--version"],
+        module,
+    )
 
 
 def python_quality_checks(python: str, timeout_sec: float = 600.0) -> list[CheckSpec]:
@@ -114,18 +167,15 @@ def python_quality_checks(python: str, timeout_sec: float = 600.0) -> list[Check
     검사는 스냅샷 복사본에서 돌므로 캐시와 바이트코드를 남기지 않게 한다.
     """
 
-    def mod(name: str, *args: str) -> list[str]:
-        return [python, "-m", name, *args]
+    def mod(name: str, *args: str) -> CheckSpec:
+        return python_module_check(name, python, name, args, timeout_sec)
 
     return [
-        CheckSpec("pytest", mod("pytest", "-q", "-p", "no:cacheprovider"), timeout_sec,
-                  mod("pytest", "--version")),
-        CheckSpec("ruff", mod("ruff", "check", "--no-cache", "."), timeout_sec,
-                  mod("ruff", "--version")),
-        CheckSpec("pyright", mod("pyright", "."), timeout_sec, mod("pyright", "--version")),
-        CheckSpec("bandit", mod("bandit", "-q", "-r", ".", "-x", "./tests"), timeout_sec,
-                  mod("bandit", "--version")),
-    ]  # fmt: skip
+        mod("pytest", "-q", "-p", "no:cacheprovider"),
+        mod("ruff", "check", "--no-cache", "."),
+        mod("pyright", "."),
+        mod("bandit", "-q", "-r", ".", "-x", "./tests"),
+    ]
 
 
 async def run_checks(
@@ -137,6 +187,15 @@ async def run_checks(
     results: list[CheckResult] = []
     for s in specs:
         result = await run_check(s, cwd, log_dir)
-        version = await _tool_version(s, cwd) if not result.tool_missing else None
+        if result.tool_missing:
+            results.append(result)
+            continue
+        version = await _tool_version(s)
+        if s.version_argv is not None and version is None:
+            # 버전을 확인할 수 없으면 AC-08.1 증거가 빠진 것이다. 통과로 두지 않는다 (B4).
+            note = "\n[agentflow] 도구 버전을 확인할 수 없음: 도구 없음으로 판정"
+            result = dataclasses.replace(
+                result, passed=False, tool_missing=True, output_tail=result.output_tail + note
+            )
         results.append(dataclasses.replace(result, tool_version=version))
     return results

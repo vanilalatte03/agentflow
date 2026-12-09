@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -309,16 +309,23 @@ class TaskRunner:
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
             # 리뷰는 리뷰어마다 따로 푼 복사본에서, 검사는 또 다른 새 복사본에서 한다.
+            # 리뷰어도 외부 프로세스이므로 공유 .git과 사용자 저장소를 리뷰 전후로 본다.
+            # 스냅샷 커밋이 refs를 바꿨으므로 기준 지문은 여기서 새로 잡는다 (M3 교차 리뷰 A1).
+            guard = self._tamper_guard(wt)
             review_failure: str | None = None
+            hold = False
             decision, env_error, reviews_fake = GateDecision(passed=False), None, False
             try:
-                decision, env_error, reviews_fake = await self._review(run_id, ctx, sha)
-            except* GitError as eg:
-                review_failure = f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
+                decision, env_error, reviews_fake = await self._review(run_id, ctx, sha, guard)
+            except* WorkspaceTamperedError as eg:
+                review_failure, hold = f"리뷰 중 {eg.exceptions[0]} (보안)", True
+            except* GitError as eg:  # 변조 사유가 이미 있으면 그쪽을 남긴다
+                review_failure = review_failure or f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
+            if review_failure is None and (tamper := guard()) is not None:
+                review_failure, hold = f"리뷰 중 {tamper} (보안)", True
             if review_failure is not None:
-                return self._block(run_id, task_id, review_failure)
-            if env_error is not None:
-                return self._block(run_id, task_id, env_error)
+                # 변조가 의심되면 git을 더 부르지 않고 멈춘다 (K10과 같은 원칙)
+                return self._block(run_id, task_id, review_failure, hold=hold)
 
             # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
             is_fake = impl_result.is_fake or reviews_fake
@@ -329,6 +336,9 @@ class TaskRunner:
             except GitError as exc:
                 return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
             gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
+            if env_error is not None:
+                # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
+                return self._block(run_id, task_id, env_error)
             if gate == "env_error":
                 return self._block(run_id, task_id, "필수 검사 도구 없음")
             gate_findings = gate if isinstance(gate, list) else []
@@ -368,9 +378,24 @@ class TaskRunner:
                 return TaskStatus.PENDING
             if not await self._integrate(run_id, ctx, sha):
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
+                self._save_feedback(task_id, feedback)  # 다른 실패 경로와 같이 저장 (A8)
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
             return self._mark_verified(run_id, ctx, sha, is_fake, dep_snapshot)
+
+    def _tamper_guard(self, wt: Worktree | None) -> Callable[[], str | None]:
+        """지금 상태를 기준으로 잡고, 호출하면 그 뒤 변경 사유를 돌려주는 함수를 만든다."""
+        git_before = self._integrity(wt)
+        user_before = self._user_repo_state()
+
+        def check() -> str | None:
+            if git_before is not None and self._integrity(wt) != git_before:
+                return "공유 .git 변경 감지"
+            if user_before is not None and self._user_repo_state() != user_before:
+                return "사용자 저장소 변경 감지"
+            return None
+
+        return check
 
     def _integrity(self, wt: Worktree | None) -> str | None:
         if self._config.workspace is None or wt is None:
@@ -636,6 +661,13 @@ class TaskRunner:
             result = await asyncio.wait_for(
                 adapter.run(request), timeout=self._config.agent_timeout_sec
             )
+        except asyncio.CancelledError:
+            # 다른 리뷰어의 예외로 TaskGroup이 이 호출을 취소했다. running으로 남으면
+            # 하트비트가 임대를 계속 늘리므로 결과를 남기고 취소를 그대로 전한다 (A2).
+            with self._sf.begin() as s:
+                a = s.get_one(Attempt, attempt_id)
+                a.status, a.ended_at, a.error = "failed", utcnow(), "취소됨 (다른 호출 실패)"
+            raise
         except TimeoutError:
             result = AgentResult(
                 status=AgentResultStatus.ERROR,
@@ -677,7 +709,11 @@ class TaskRunner:
         return result, attempt_id
 
     async def _review(
-        self, run_id: int, ctx: _TaskContext, sha: str
+        self,
+        run_id: int,
+        ctx: _TaskContext,
+        sha: str,
+        guard: Callable[[], str | None] = lambda: None,
     ) -> tuple[GateDecision, str | None, bool]:
         """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2).
 
@@ -696,12 +732,18 @@ class TaskRunner:
             attempt_id = 0
             tampered: str | None = None
             for round_no in (1, 2):
+                if round_no == 2 and (reason := guard()) is not None:
+                    # 다시 내보내기 전에(git 호출 전에) 공유 .git과 사용자 저장소를 본다 (A1)
+                    raise WorkspaceTamperedError(reason)
                 copy_dir = self._export(sha)
                 before = tree_hash(copy_dir) if copy_dir else None
                 result, attempt_id = await self._call_agent(
                     run_id, ctx, role, prompt, workdir=str(copy_dir) if copy_dir else None
                 )
-                changed = copy_dir is not None and tree_hash(copy_dir) != before
+                try:
+                    changed = copy_dir is not None and tree_hash(copy_dir) != before
+                except Exception:
+                    changed = True
                 tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None
                 retryable = result.status is AgentResultStatus.ERROR or tampered is not None
                 if round_no == 1 and retryable:
@@ -754,9 +796,18 @@ class TaskRunner:
                         model=result.model,
                     )
                 )
-            # AC-07.5: 교차 모델 여부를 기록한다. 어댑터(공급자)가 다르면 교차 모델이다.
-            # Codex는 모델 이름을 내지 않으므로 공급자 단위로 판정한다.
+            # AC-07.5: 교차 모델 여부를 기록한다. 어댑터(공급자)가 다르거나, 같은 어댑터라도
+            # 두 모델 ID가 모두 확인되고 서로 다르면 교차 모델이다 (M3 교차 리뷰 B3).
+            # Codex처럼 모델 이름을 내지 않으면 모델로는 판정하지 않는다.
             adapters = {r.value: res.adapter for r, res, _aid, _t in outcomes}
+            models = {r.value: res.model for r, res, _aid, _t in outcomes}
+            known = [m for m in models.values() if m and m != "unknown"]
+            if len(set(adapters.values())) > 1:
+                cross, basis = True, "adapter"
+            elif len(known) == len(models) and len(set(known)) > 1:
+                cross, basis = True, "model"
+            else:
+                cross, basis = False, "same_adapter_and_model_or_unknown"
             s.add(
                 Event(
                     run_id=run_id,
@@ -766,8 +817,9 @@ class TaskRunner:
                         {
                             "sha": sha,
                             "adapters": adapters,
-                            "models": {r.value: res.model for r, res, _aid, _t in outcomes},
-                            "cross_model": len(set(adapters.values())) > 1,
+                            "models": models,
+                            "cross_model": cross,
+                            "cross_model_basis": basis,
                             "reviewer_retries": len(records),
                         },
                         ensure_ascii=False,

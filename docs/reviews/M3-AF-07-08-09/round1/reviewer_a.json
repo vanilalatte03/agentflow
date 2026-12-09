@@ -1,0 +1,109 @@
+{
+  "_meta": {
+    "commit_sha": "91b548ef385e1b2ebfbe4d78e78cf66fbaf7e192",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 15,
+    "duration_ms": 74007,
+    "estimated_list_cost_usd": 0.6566304000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "91b548ef385e1b2ebfbe4d78e78cf66fbaf7e192",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 694,
+        "description": "The review stage only checks the reviewer's own export copy before and after the run (tree_hash). It does not run the shared .git integrity check (_integrity) or the user-repo check (_user_repo_state) that the implementer stage uses at lines 279-296. If a reviewer CLI writes outside its copy (for example to .git/config or hooks, the implementer worktree under the same workspace root, or the user repo), nothing catches it. Later git calls (export at line 328, snapshot's `git add -A` on the next retry) would then run planted config. Today this relies only on the adapter tool policy (claude_code.py:61-72 Read/Glob/Grep + plan; codex --sandbox read-only). This is a defense-in-depth gap rather than a confirmed exploit.",
+        "evidence": "runner.py:698-705 computes tree_hash(copy_dir) before and after only. Lines 279-296 apply the integrity_fingerprint and user_repo_state checks to the implementer alone.",
+        "suggested_test": "Make a FakeAdapter reviewer write to workspace.common_dir/'config' or the implementer worktree during review. Assert the review is invalid or the task is held, and that no git command runs after the change.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 715,
+        "description": "If one reviewer's export raises GitError (or any exception) on its round-2 retry, TaskGroup cancels the other reviewer while it is inside _call_agent. _call_agent has no try/finally, so that reviewer's Attempt row stays in status 'running', and _heartbeat (lines 215-219) keeps renewing lease_until for every running attempt of the run. The attempt never gets an outcome, and the run still goes on to _block the task. The same applies to asyncio.wait_for cancellation if an adapter does not clean up its child process on CancelledError (not verified here).",
+        "evidence": "runner.py:635-646 catches only TimeoutError. runner.py:316-319 handles GitError after TaskGroup cancellation. Heartbeat at 217 refreshes Attempt.status in ('intent','running').",
+        "suggested_test": "Make reviewer B's second export raise GitError while reviewer A is blocked on an asyncio.Event. Assert that every Attempt for the task ends in a terminal status (failed/cancelled) after run_task returns.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/git/repo.py",
+        "line": 408,
+        "description": "tree_hash calls p.read_bytes() and p.stat() with no error handling. If a reviewer leaves an unreadable file or a FIFO in its copy, tree_hash raises PermissionError or blocks. A non-GitError exception escapes `except* GitError` at runner.py:316, which crashes run_task and leaves the task stuck in REVIEWING until orphan recovery. AC-07.4 says such a change should only invalidate that review.",
+        "evidence": "repo.py:411-419 has no try/except. runner.py:316 catches only GitError.",
+        "suggested_test": "Have a fake reviewer chmod 000 a file (or mkfifo) in its workdir. Expect the review to be marked invalid (tampered) rather than the run raising.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 67,
+        "description": "run_check catches only FileNotFoundError when it launches a tool. A tool path that exists but is not executable (PermissionError) or is otherwise invalid (other OSError) propagates out of run_checks and _validate and crashes the runner. That path should be recorded as tool missing or failed, which blocks the gate. The task is left in VALIDATING. Separately, a tool missing at launch gets no log_path, so AC-08.1's log path is absent for that case.",
+        "evidence": "checks.py:59-68 has `except FileNotFoundError:` only.",
+        "suggested_test": "Use a CheckSpec whose argv[0] is a non-executable file in tmp_path. Expect a CheckResult with passed=False and tool_missing=True, and the task blocked rather than an exception.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "tests/integration/test_quality_gate_fixtures.py",
+        "line": 82,
+        "description": "The AC-08.3 test is tied to /usr/bin/python3.12 and is skipped when that file is missing, so the main evidence can quietly disappear on other machines. It also asserts that the probe fails instead of skipping when the precondition does not hold, and it never asserts tool_missing=True. The case that does not depend on the environment (test_missing_executable_is_tool_missing) only covers a missing interpreter. A test where `python -m <tool>` hits a missing module in a venv the test builds itself would be more robust.",
+        "evidence": "lines 82-84 pytest.skip; line 88 assert on probe",
+        "suggested_test": "Create a bare venv in tmp_path (python -m venv --without-pip). Run python_quality_checks with it and assert all results have tool_missing and the runner blocks with '필수 검사 도구 없음'.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 168,
+        "description": "required_checks is enforced by check name only. A config containing CheckSpec('pytest', ['true']) passes the required-check guard. It also applies only when a workspace is configured, so unisolated runs can use any check list. This is a configuration-trust issue, not a runtime bypass by the agent.",
+        "evidence": "runner.py:168-173",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "docs/traceability.md",
+        "line": 30,
+        "description": "From this read-only snapshot I could not confirm the AC-07.5 evidence (a real review record). Traceability cites a single real review from M2 and says no cross-model run was done. The code records cross_model (runner.py:757-771), but verified status should rest on the actual stored record and evidence path, not on Fake runs.",
+        "evidence": "traceability.md:30 '실제 리뷰 1건(M2 실행). 교차 모델 미수행'",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 369,
+        "description": "On integration failure, the feedback list is replaced but not saved with _save_feedback, unlike the other failure paths. If the run resumes in a new process, the implementer gets the stale last_feedback_json instead of the 'integration failed' finding (inconsistent with AC-09.1 persistence). The M1 MarkerOnlyIntegrator always succeeds, so this does not trigger today.",
+        "evidence": "runner.py:369-372 has no _save_feedback call, compare 302, 337, 349",
+        "suggested_test": "Use an integrator that returns False once. Restart the runner and assert the implementer prompt contains '통합 실패'.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

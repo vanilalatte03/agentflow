@@ -1,0 +1,20 @@
+warning: The `UV_NATIVE_TLS` environment variable is deprecated and will be removed in a future release. Use `UV_SYSTEM_CERTS` instead.
+사용자 저장소 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+공유 .git 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+모듈 없음을 일반 실패로 | 잡힘 | E       AssertionError: assert (False)
+파일 모드 변경 무시 | 잡힘 | E       AssertionError: assert '8914fe8b06f9091c054b1816de01da191fb166e7a1d41d87b0718596746ff727' != '8914fe8b
+B2 디렉터리 권한 무시 | 잡힘 | E       AssertionError: assert 'f9868dc75e8434c8cf98b2a39d880d3ac9bdedbb302bfe28571daee0d758ec13' != 'f9868dc7
+B2 루트 권한 무시 | 잡힘 | E       AssertionError: assert 'e4c5c92f2415ab2abc6a91e45ea2202c5a4bf2ab152287507bda0ae0e45ab10a' != 'e4c5c92f
+B3 모델 차이를 교차로 안 봄 | 잡힘 | E       AssertionError: assert (False, 'model') == (True, 'model')
+B4 버전 조회 종료 코드 무시 | 잡힘 | 
+B4 버전 없음을 통과로 | 잡힘 | E       AssertionError: assert (not True)
+B6 저장소 경로를 맨 앞에 | 잡힘 | E       AssertionError: assert [('pytest', T... True, False)] == [('pytest', F...False, False)]
+B6 저장소 안 도구 허용 | 놓침 | 
+B7 빈 수정 요청 통과 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:384: AssertionError
+B8 리뷰어 차단 무시 | 잡힘 | E       AssertionError: assert 4 == 1
+A1 리뷰 후 공유 .git 검사 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+A2 취소된 시도 방치 | 잡힘 |                 raise GitError("시험: 복사본 준비 실패")
+A4 실행 권한 없음 미처리 | 잡힘 |                 raise TypeError('path-like args is not allowed when '
+A8 통합 실패 피드백 미저장 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:449: AssertionError
+killed 16 / 17
+exit=1

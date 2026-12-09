@@ -1,0 +1,125 @@
+{
+  "_meta": {
+    "commit_sha": "91b548ef385e1b2ebfbe4d78e78cf66fbaf7e192",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 245278,
+      "cached_input_tokens": 191744,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3556,
+      "reasoning_output_tokens": 285
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 81203,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "91b548ef385e1b2ebfbe4d78e78cf66fbaf7e192",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "tests/e2e/test_vertical_slice.py",
+        "line": 168,
+        "description": "AC-07.2의 프롬프트 생성 경로는 리뷰 결과를 참조하지 않는다. 입력 검사 테스트는 B의 결함 설명 한 문장과 두 프롬프트의 동일성만 검사하므로, 두 입력에 함께 삽입된 이전 리뷰의 판정이나 메타데이터는 검출하지 못한다.",
+        "evidence": "tests/e2e/test_vertical_slice.py:151–175에서 A는 식별 가능한 결함을 반환하지 않으며, 금지 문자열은 B의 HIGH_FINDING 설명 하나뿐이다. src/agentflow/orchestration/runner.py:916–930은 작업, 요구사항, SHA로 프롬프트를 구성한다.",
+        "suggested_test": "A/B에 각기 다른 식별 가능한 결과를 주고, 첫 회차와 수정 회차에서 수집한 두 요청의 JSON 필드와 값을 독립적으로 검증한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/git/repo.py",
+        "line": 411,
+        "description": "AC-07.4. 리뷰 복사본의 루트나 하위 디렉터리 권한만 바뀌면 전후 지문이 같아서 그 리뷰가 유효하게 저장될 수 있다.",
+        "evidence": "tree_hash는 루트 자체를 순회하지 않고 하위 디렉터리는 경로만 해시한다. src/agentflow/orchestration/runner.py:699–705는 이 지문의 불일치만으로 복사본 변경을 판정한다. tests/integration/test_m3_review_fixes.py:49의 모드 변경 테스트는 일반 파일을 대상으로 한다.",
+        "suggested_test": "첫 리뷰 호출에서 복사본 루트와 하위 디렉터리의 권한을 각각 변경하고 원래 호출이 valid=false로 저장되는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 770,
+        "description": "AC-07.5. 실제 A/B 실행과 교차 여부 기록은 존재하지만, 같은 어댑터로 서로 다른 것으로 확인된 모델을 실행해도 cross_model=false가 저장된다.",
+        "evidence": "769행에서 모델 값을 보존하면서 770행의 교차 판정에는 어댑터 이름만 사용한다. tests/e2e/test_vertical_slice.py:542–560도 어댑터 이름만 바꾼다. docs/evidence/m3/real-run-20261209T072522Z/summary.json:189, 431, 478에는 교차 표시와 실제 리뷰 호출이 기록되어 있다.",
+        "suggested_test": "동일한 어댑터에서 서로 다른 모델 ID를 반환하고 저장된 cross_model 값이 true인지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 107,
+        "description": "AC-08.1. 버전 조회의 종료 코드를 확인하지 않으므로 오류 메시지가 버전으로 저장될 수 있다. 버전 조회 결과가 비어 있어도 검사 종료 코드가 0이면 게이트는 통과한다.",
+        "evidence": "_tool_version은 출력의 첫 줄을 그대로 반환하며, run_checks는 버전 조회 결과로 passed를 갱신하지 않는다. src/agentflow/orchestration/runner.py:802–812는 해당 값을 저장하고 passed만으로 검사 실패를 집계한다.",
+        "suggested_test": "검사는 성공하지만 버전 요청이 비정상 종료하거나 빈 출력을 내는 도구를 사용해 오류 문구가 버전으로 저장되지 않고 증거 누락이 드러나는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "tests/integration/test_quality_gate_fixtures.py",
+        "line": 73,
+        "description": "AC-08.2. 네 가지 단독 실패 fixture가 있지만 모두 run_checks의 결과만 검사한다. 이 테스트는 특정 실패 결과가 오케스트레이터 게이트에서 무시되어 작업이 verified가 되는 회귀를 잡지 못한다.",
+        "evidence": "73–76행은 실패 도구 집합과 종료 코드만 단언하고 로그 디렉터리도 넘기지 않는다. tests/e2e/test_vertical_slice.py:253–268의 수정 루프 게이트 테스트는 pytest 이름의 대체 명령 하나만 사용한다. 제공된 M3 증거에서 네 실패 fixture의 게이트 실행 로그를 확인하지 못했다.",
+        "suggested_test": "각 단독 실패 fixture를 실제 TaskRunner의 네 도구 설정으로 실행하고, 해당 도구의 failed 검증 행과 로그 및 작업 미검증 상태를 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 117,
+        "description": "AC-08.3. 표준 검사와 버전 조회 모두 대상 스냅샷에서 python -m으로 실행된다. 해당 인터프리터에 필수 도구가 설치되어 있지 않아도 저장소 내부의 동명 모듈이 해석되어 0을 반환하면 미설치 게이트가 통과할 수 있다.",
+        "evidence": "checks.py:60–64 및 100–103은 대상 저장소를 cwd로 사용하고, 85–91행은 0을 성공으로 처리하며 모듈 미설치를 실패 출력에서만 찾는다. tests/integration/test_quality_gate_fixtures.py:79–100은 깨끗한 저장소와 실행 파일 부재만 다룬다.",
+        "suggested_test": "필수 도구가 빠진 격리 환경에서 저장소 내부의 동명 모듈 유무와 관계없이 누락 판정 및 게이트 실패가 동일한지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/domain/gate.py",
+        "line": 81,
+        "description": "AC-09.1. 스키마상 유효한 changes_requested 리뷰에 findings가 비어 있으면 수정 루프는 시작되지만 그 리뷰의 수정 요청 사유는 구현 입력으로 전달되지 않는다.",
+        "evidence": "src/agentflow/domain/models.py:56–61은 빈 findings를 허용한다. gate.py:81–85는 판정 사유를 reasons에만 추가하고 빈 목록을 feedback에 합친다. runner.py:335–343과 911행에서 reasons는 상태 이벤트에만 남고 구현 프롬프트에는 feedback만 들어간다.",
+        "suggested_test": "한 리뷰가 빈 findings로 changes_requested를 반환하고 다른 리뷰와 자동 검사가 통과할 때, 빈 수정 지시로 구현 재시도가 시작되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 320,
+        "description": "AC-09.2. 수정본의 리뷰에서 한 어댑터가 BLOCKED를 반환하면 A/B 호출 뒤 즉시 작업을 차단하고 자동 검증 전체를 건너뛴다. 승인 기준은 수정 후 전체 재실행을 요구한다.",
+        "evidence": "runner.py:723–724에서 최종 리뷰의 BLOCKED 결과를 env_error로 바꾸고, 320–321행에서 반환하므로 331행의 _validate에 도달하지 않는다. tests/e2e/test_vertical_slice.py:333의 차단 테스트는 수정 회차에서 검사 기록이 남는지 검증하지 않는다.",
+        "suggested_test": "첫 회차 결함으로 수정한 뒤 한 리뷰어가 BLOCKED를 반환하게 한다. 통합은 차단하면서도 수정본 SHA에 두 리뷰 호출과 구성된 모든 검사 결과가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "tests/integration/test_m3_review_fixes.py",
+        "line": 238,
+        "description": "AC-09.2의 성공 회복 테스트는 회차별 전체 자동 검증을 입증하지 못한다. 제출된 실제 실행 기록에도 최종 통과 회차에만 네 도구 결과가 있다.",
+        "evidence": "tests/e2e/test_vertical_slice.py:145–175는 두 리뷰의 재호출을 검사하고, test_m3_review_fixes.py:234–244는 pytest 행만 검사한다. docs/evidence/m3/real-run-20261209T072522Z/summary.json:81, 123, 165에서 앞 두 회차에는 allowed_paths만, 마지막 회차에는 네 도구가 기록되어 있다.",
+        "suggested_test": "실패→수정→통과 실행에서 회차별 SHA에 두 리뷰와 모든 필수 검사 및 설정된 E2E의 결과가 남는지 검증하고 실행 로그를 보존한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

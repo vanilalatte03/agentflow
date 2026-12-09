@@ -2,12 +2,14 @@
 
 테스트가 통과한다는 사실만으로는 테스트가 결함을 잡을 수 있는지 알 수 없다.
 각 변형은 실행 후 반드시 원래 코드로 되돌린다. 결과는 표준 출력으로 낸다.
-사용법: uv run python scripts/mutation_check.py
+사용법: uv run python scripts/mutation_check.py [설명 일부 ...]
+설명 일부를 주면 설명에 그 문자열이 들어간 변형만 실행한다.
 """
 
 import pathlib
 import shutil
 import subprocess
+import sys
 
 UV = shutil.which("uv") or "uv"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -18,6 +20,7 @@ PROGRESS = "src/agentflow/reporting/progress.py"
 CHECKS = "src/agentflow/quality/checks.py"
 DB = "src/agentflow/persistence/db.py"
 SCHEMA = "src/agentflow/persistence/schema.py"
+REPO = "src/agentflow/git/repo.py"
 
 # (파일, 원래 코드, 변형 코드, 설명)
 MUTANTS: list[tuple[str, str, str, str]] = [
@@ -159,8 +162,9 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ("src/agentflow/git/repo.py", '"**/.gitattributes", ', "", "속성 파일 변경 허용"),
     (
         RUNNER,
-        "            if user_before is not None and self._user_repo_state() != user_before:",
-        "            if False:",
+        "            if user_before is not None and self._user_repo_state() != user_before:\n"
+        "                # 에이전트가",
+        "            if False:\n                # 에이전트가",
         "사용자 저장소 변경 무시",
     ),
     (
@@ -235,8 +239,9 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if git_before is not None and self._integrity(wt) != git_before:",
-        "            if False:",
+        "            if git_before is not None and self._integrity(wt) != git_before:\n"
+        "                # 공유 .git",
+        "            if False:\n                # 공유 .git",
         "공유 .git 변경 무시",
     ),
     # K16~K19
@@ -332,13 +337,83 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         CHECKS,
-        'and f"No module named {spec.argv[2]}" in text',
+        'and f"No module named {module}" in text',
         "and False",
         "모듈 없음을 일반 실패로",
     ),
-    ("src/agentflow/git/repo.py", "oct(mode).encode() + ", "", "파일 모드 변경 무시"),
+    (
+        "src/agentflow/git/repo.py",
+        'h.update(b"F" + rel + b"\\0" + perm + digest)',
+        'h.update(b"F" + rel + b"\\0" + digest)',
+        "파일 모드 변경 무시",
+    ),
     ("src/agentflow/agents/claude_code.py", 'r"\\b429\\b|"', 'r""', "429 한도 초과 미분류"),
     (RUNNER, '        attempt.status = "failed"', "        pass", "무효 출력 attempt를 성공으로"),
+    # M3 교차 모델 리뷰 1회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round1)
+    (REPO, 'h.update(b"D" + rel + b"\\0" + perm)', 'h.update(b"D" + rel)', "B2 디렉터리 권한 무시"),
+    (REPO, 'entry(root, b".")', "pass", "B2 루트 권한 무시"),
+    (
+        RUNNER,
+        'cross, basis = True, "model"',
+        'cross, basis = False, "model"',
+        "B3 모델 차이를 교차로 안 봄",
+    ),
+    (
+        CHECKS,
+        "        return None  # 오류 메시지를 버전으로 저장하지 않는다 (B4)\n",
+        "",
+        "B4 버전 조회 종료 코드 무시",
+    ),
+    (
+        CHECKS,
+        "        if s.version_argv is not None and version is None:",
+        "        if False:",
+        "B4 버전 없음을 통과로",
+    ),
+    (
+        CHECKS,
+        "sys.path.append(os.getcwd())\nrunpy",
+        "sys.path.insert(0, os.getcwd())\nrunpy",
+        "B6 저장소 경로를 맨 앞에",
+    ),
+    (
+        CHECKS,
+        '[python, "-I", "-B", "-c", _LAUNCHER',
+        '[python, "-B", "-c", _LAUNCHER',
+        "B6 격리 모드 제거",
+    ),
+    (GATE, "            if not review.findings:", "            if False:", "B7 빈 수정 요청 통과"),
+    (
+        RUNNER,
+        "            if env_error is not None:\n                # 리뷰어가 차단을",
+        "            if False:\n                # 리뷰어가 차단을",
+        "B8 리뷰어 차단 무시",
+    ),
+    (
+        RUNNER,
+        "            if review_failure is None and (tamper := guard()) is not None:",
+        "            if False:",
+        "A1 리뷰 후 공유 .git 검사 제거",
+    ),
+    (
+        RUNNER,
+        '                a.status, a.ended_at, a.error = "failed", utcnow(), '
+        '"취소됨 (다른 호출 실패)"',
+        "                pass",
+        "A2 취소된 시도 방치",
+    ),
+    (
+        CHECKS,
+        "    except OSError as exc:\n        # 없는 경로뿐",
+        "    except FileNotFoundError as exc:\n        # 없는 경로뿐",
+        "A4 실행 권한 없음 미처리",
+    ),
+    (
+        RUNNER,
+        "                self._save_feedback(task_id, feedback)  # 다른 실패 경로와 같이 저장 (A8)",
+        "                pass",
+        "A8 통합 실패 피드백 미저장",
+    ),
 ]
 
 
@@ -348,8 +423,10 @@ def main() -> int:
         if count != 1:
             print(f"변형 대상이 정확히 한 번 있어야 함: {desc} ({count}회)")
             return 2
+    keys = sys.argv[1:]
+    chosen = [m for m in MUTANTS if not keys or any(k in m[3] for k in keys)]
     results: list[tuple[str, bool, str]] = []
-    for path, old, new, desc in MUTANTS:
+    for path, old, new, desc in chosen:
         p = ROOT / path
         orig = p.read_text()
         p.write_text(orig.replace(old, new))

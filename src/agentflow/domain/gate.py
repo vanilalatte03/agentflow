@@ -82,4 +82,16 @@ def evaluate_reviews(reviews: Mapping[AgentRole, ReviewOutput | InvalidReview]) 
             reasons.append(f"{role.value}: changes_requested")
             if not blocking:
                 feedback.extend(review.findings)
+            if not review.findings:
+                # 근거 없는 수정 요청이면 구현 에이전트가 받을 지시가 비게 된다.
+                # 빈 피드백으로 재시도하지 않도록 그 사실을 결함으로 넘긴다 (M3 교차 리뷰 B7).
+                feedback.append(
+                    Finding(
+                        severity=Severity.HIGH,
+                        description=(
+                            f"{role.value}가 결함 목록 없이 changes_requested를 냈다. "
+                            "수용 기준 전체를 다시 확인하라"
+                        ),
+                    )
+                )
     return GateDecision(passed=not reasons, reasons=reasons, feedback=feedback)

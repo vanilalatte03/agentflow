@@ -16,6 +16,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess  # nosec B404  (git을 고정 인자 배열로만 실행)
 import uuid
 from collections.abc import Sequence
@@ -406,15 +407,44 @@ def _write_entry(dest: Path, rel: str, mode: str, body: bytes, oid: str) -> None
 
 
 def tree_hash(root: Path) -> str:
-    """디렉터리 내용의 해시. 리뷰 전후 복사본 변경 감지에 쓴다 (AC-07.4 일부)."""
+    """디렉터리 내용의 해시. 리뷰 전후 복사본 변경 감지에 쓴다 (AC-07.4 일부).
+
+    - 루트와 하위 디렉터리의 권한도 넣는다 (M3 교차 리뷰 B2).
+    - 링크를 따라가지 않는다. 일반 파일만 읽고, FIFO 같은 특수 파일은 종류만 넣는다.
+      읽다 막히거나 멈추지 않게 하기 위함이다 (A3).
+    - 읽을 수 없는 항목은 오류 표시를 넣는다. 리뷰 전에는 모두 읽혔으므로 지문이 달라져
+      그 리뷰만 무효가 된다. 예외로 실행 전체가 죽지 않는다.
+    """
     h = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        rel = str(p.relative_to(root)).encode()
-        if p.is_symlink():
-            h.update(b"L" + rel + os.readlink(p).encode())
-        elif p.is_file():
-            mode = p.stat().st_mode & 0o7777  # 실행 권한 변경도 감지한다 (M3 리뷰 지적)
-            h.update(b"F" + rel + oct(mode).encode() + hashlib.sha256(p.read_bytes()).digest())
-        elif p.is_dir():
-            h.update(b"D" + rel)
+
+    def entry(p: Path, rel: bytes) -> None:
+        try:
+            st = p.lstat()
+        except OSError as exc:
+            h.update(b"E" + rel + str(exc.errno).encode() + b"\0")
+            return
+        perm = oct(stat.S_IMODE(st.st_mode)).encode()
+        if stat.S_ISLNK(st.st_mode):
+            h.update(b"L" + rel + b"\0" + os.readlink(p).encode() + b"\0")
+        elif stat.S_ISREG(st.st_mode):
+            try:
+                digest = hashlib.sha256(p.read_bytes()).digest()
+            except OSError as exc:
+                h.update(b"E" + rel + str(exc.errno).encode() + b"\0")
+                return
+            h.update(b"F" + rel + b"\0" + perm + digest)
+        elif stat.S_ISDIR(st.st_mode):
+            h.update(b"D" + rel + b"\0" + perm)
+        else:
+            h.update(b"S" + rel + b"\0" + oct(stat.S_IFMT(st.st_mode)).encode() + perm)
+
+    entry(root, b".")
+    for dirpath, dirnames, filenames in os.walk(
+        root, onerror=lambda e: h.update(b"W" + str(e).encode())
+    ):
+        dirnames.sort()
+        base = Path(dirpath)
+        for name in sorted([*dirnames, *filenames]):
+            p = base / name
+            entry(p, str(p.relative_to(root)).encode("utf-8", "surrogateescape"))
     return h.hexdigest()
