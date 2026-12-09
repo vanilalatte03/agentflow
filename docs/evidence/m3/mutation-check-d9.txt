@@ -1,0 +1,108 @@
+high 결함 무시 | 잡힘 | tests/unit/test_gate.py:31: AssertionError
+무효 리뷰를 통과로 처리 | 잡힘 | E           blocked and "리뷰 단계 오류: AttributeError: 'InvalidReview' object has no attribute 'findings'" and '차단
+스냅샷 SHA 검사 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+재시도 한도 1 초과 허용 | 잡힘 | tests/e2e/test_vertical_slice.py:202: AssertionError
+Fake 증거 포함 | 잡힘 | tests/e2e/test_vertical_slice.py:138: AssertionError
+내림 대신 반올림 | 잡힘 | E       AssertionError: assert '66.7% (2/3)' == '66.6% (2/3)'
+타임아웃을 통과로 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+FK 끄기 | 잡힘 | E           AssertionError: assert 0 == 1
+통합 중복 방지 제거 | 잡힘 | E       sqlite3.IntegrityError: UNIQUE constraint failed: integrations.task_id, integrations.commit_sha
+통합 직전 선행 작업 재확인 제거 | 잡힘 | tests/integration/test_review_round1_fixes.py:93: AssertionError
+전이 트리거 무력화 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="illegal_transition"):
+현재 SHA 증거 조건 제거 | 잡힘 | tests/integration/test_review_round1_fixes.py:338: AssertionError
+최신 증거만 | 잡힘 | tests/integration/test_review_round1_fixes.py:322: AssertionError
+연쇄 무효화 제거 | 잡힘 | E       AssertionError: assert '66.6% (2/3)' == '0.0% (0/3)'
+에이전트가 보고한 SHA 신뢰 | 잡힘 | E           AssertionError: assert 'blocked' == 'verified'
+허용 경로 검사 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+미커밋 변경 보호 제거 | 잡힘 | >       with pytest.raises(DirtyRepositoryError):
+작업 worktree에서 검사 | 잡힘 | E       AssertionError: assert ('작업 공간 준비 실패: 대상 저장소에 커밋되지 않은 변경이 있어 작업을 시작하지 않음 (사용자 파일 보호)' is not None and 
+저장소 hook 실행 허용 | 잡힘 | E       AssertionError: assert not True
+리뷰 Fake 여부 무시 | 잡힘 | tests/e2e/test_vertical_slice.py:527: AssertionError
+rename 감지로 원래 경로 숨김 | 잡힘 | E       AssertionError: assert 'tests/acceptance/test_slugify_acceptance.py' in ['tests/unit/test_moved.py']
+기준선 상태 되돌리기 허용 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="baseline_immutable"):
+재시도 대기 중 선행 상실 무시 | 잡힘 |             apply_event(s, None, t2, TaskEvent.IMPLEMENTATION_FAILED)
+기록 직전 선행 재확인 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'pending'
+차단 시 선행 상실 무시 | 잡힘 | E       AssertionError: assert 'blocked' == 'pending'
+속성 파일 변경 허용 | 잡힘 | E       AssertionError: assert not True
+사용자 저장소 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+스키마 지문 검사 제거 | 잡힘 | >       with pytest.raises(SchemaMismatchError):
+요구사항 기준선 이동 허용 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="baseline_immutable"):
+기준선 버전 역행 허용 (서비스) | 잡힘 | E       sqlite3.IntegrityError: baseline_version_backward
+기준선 버전 역행 허용 (DB) | 잡힘 |             with pytest.raises(BaselineImmutableError, match="새롭지 않아"):
+지문에서 트리거 누락 | 잡힘 | E       AssertionError: assert {'trg_baselin...s_transition'} <= set()
+원본 해시를 텍스트로 | 잡힘 | E       AssertionError: assert '2751a3a2f303...06a941725be80' == '4ad3ef64dfb8...9b150d2a7d213'
+작업 선점 재확인 제거 | 잡힘 |         except KeyError:
+승인 기준선 1개 인덱스 제거 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="UNIQUE"):
+경로 오류를 500으로 | 잡힘 |         with sf.begin() as s, pytest.raises(RegistrationError) as info:
+격리 없는 실제 어댑터 허용 | 잡힘 | >       with pytest.raises(ValueError, match="작업 공간"):
+fsmonitor 설정 실행 허용 | 잡힘 | E       AssertionError: assert not True
+GIT_DIR 등 환경 변수 물려받기 | 잡힘 | E       AssertionError: assert PosixPath('/tmp/pytest-of-root/pytest-1198/test_git_location_env_vars_are0/othe
+공유 .git 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+대소문자 무시 키 중복 허용 | 잡힘 | >       with pytest.raises(PlanValidationError, match="대소문자"):
+잠금 파일 오탐 | 잡힘 | E       AssertionError: assert '03d972378fd1...e840c2e17a83e' == '37ee942b50ad...23fa2e954c03f'
+미등록 디렉터리 재사용 | 잡힘 |         with pytest.raises(GitError, match="등록되지 않은"):
+기준 SHA 메타 파일 지문 제외 | 잡힘 | E       AssertionError: assert ('작업 공간 변조 의심: 기준 SHA 기록 불일치 (DB fc4a359c89d5, 메타 9c4f86b88eb1)' is not None an
+DB 기준 SHA 대조 제거 | 잡힘 | E       AssertionError: assert ('수정 재시도 한도(0회) 초과' is not None and '기준 SHA 기록 불일치' in '수정 재시도 한도(0회) 초과')
+전역 git 설정 읽기 | 잡힘 | E       AssertionError: assert not True
+hold 무시하고 ready | 잡힘 | E       AssertionError: assert 'ready' == 'pending'
+보안 차단 hold 미설정 | 잡힘 | tests/integration/test_hold_and_orphans.py:103: AssertionError
+시작 시 고아 복구 제거 | 잡힘 | E           AssertionError: assert 'running' == 'verified'
+무효화 시 죽은 실행의 후속 작업 방치 | 잡힘 | E           AssertionError: assert 2 in [1]
+선행 ABA 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'pending'
+리뷰 중 복사본 변경 무시 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:135: AssertionError
+리뷰어 재실행 제거 | 잡힘 | E       AssertionError: assert 'blocked' == 'verified'
+리뷰 실패 시 검사 결과 누락 | 잡힘 | tests/integration/test_m3_review_fixes.py:260: AssertionError
+재개 시 피드백 유실 | 잡힘 | tests/integration/test_m3_review_fixes.py:226: AssertionError
+필수 검사 누락 허용 | 잡힘 | >       with pytest.raises(ValueError, match="필수 검사 누락"):
+시간 초과 시 손자 프로세스 방치 | 잡힘 | tests/integration/test_m3_review_fixes.py:154: AssertionError
+모듈 없음을 일반 실패로 | 잡힘 | E       AssertionError: assert (False)
+파일 모드 변경 무시 | 잡힘 | E       AssertionError: assert '8914fe8b06f9091c054b1816de01da191fb166e7a1d41d87b0718596746ff727' != '8914fe8b
+429 한도 초과 미분류 | 잡힘 | E       AssertionError: assert <AgentResultStatus.ERROR: 'error'> is <AgentResultStatus.BLOCKED: 'blocked'>
+무효 출력 attempt를 성공으로 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:171: AssertionError
+B2 디렉터리 권한 무시 | 잡힘 | E       AssertionError: assert 'f9868dc75e8434c8cf98b2a39d880d3ac9bdedbb302bfe28571daee0d758ec13' != 'f9868dc7
+B2 루트 권한 무시 | 잡힘 | E       AssertionError: assert 'e4c5c92f2415ab2abc6a91e45ea2202c5a4bf2ab152287507bda0ae0e45ab10a' != 'e4c5c92f
+B3 모델 차이를 교차로 안 봄 | 잡힘 | E       AssertionError: assert (False, 'model') == (True, 'model')
+B4 버전 조회 종료 코드 무시 | 잡힘 | 
+B4 버전 없음을 통과로 | 잡힘 | E       AssertionError: assert (not True)
+B6 저장소 경로를 맨 앞에 | 잡힘 | E       AssertionError: assert [('pytest', T... True, False)] == [('pytest', F...False, False)]
+B6 격리 모드 제거 | 잡힘 | E       AssertionError: assert [('pytest', T... True, False)] == [('pytest', F...False, False)]
+B7 빈 수정 요청 통과 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:397: AssertionError
+B8 리뷰어 차단 무시 | 잡힘 | E       AssertionError: assert 4 == 1
+A1 리뷰 후 공유 .git 검사 제거 | 잡힘 | E       AssertionError: assert ('검사 중 공유 .git 변경 감지 (보안)' and '리뷰 중' in '검사 중 공유 .git 변경 감지 (보안)')
+A2 취소된 시도 방치 | 잡힘 |                 raise GitError("시험: 복사본 준비 실패")
+A4 실행 권한 없음 미처리 | 잡힘 |                 raise TypeError('path-like args is not allowed when '
+A8 통합 실패 피드백 미저장 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:462: AssertionError
+R2 변조 후 리뷰 유효 유지 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:170: AssertionError
+R2 구현 worktree 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+R2 필수 검사 하한 제거 | 잡힘 | >       with pytest.raises(ValueError, match="필수 검사 누락"):
+R2 버전 명령 없는 검사 허용 | 잡힘 |         with pytest.raises(ValueError, match="필수 검사 누락"):
+R2 어댑터 예외 전파 | 잡힘 | E       AssertionError: assert ('리뷰 단계 오류: PermissionError: 시험: 프로세스 생성 실패' and '리뷰 2회 실패' in '리뷰 단계 오류: Permi
+R2 리뷰 복사본 방치 | 잡힘 | E       AssertionError: assert (True and not True)
+R3 검사들이 복사본 공유 | 잡힘 | E       AssertionError: assert 'verified' != 'verified'
+R3 검사 후 감시 제거 | 잡힘 | E       AssertionError: assert ('verified' == 'blocked'
+R3 복사본 준비 실패 시 검사 생략 | 잡힘 |                 raise GitError("시험: 복사본 준비 실패")
+R3 재호출 전 변조 시 끝난 호출 유효 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:662: AssertionError
+R3 Fake 타임아웃을 실제로 | 잡힘 |                 raise AssertionError("unreachable")
+R3 느슨한 타입 변환 | 잡힘 |         from agentflow.agents.base import OutputValidationError, validate_output
+R3 필수 이름 명령 위조 허용 | 잡힘 | >       with pytest.raises(ValueError, match="표준 도구 명령이 아닌 필수 검사"):
+R3 출력 문구로 도구 없음 판정 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:711: AssertionError
+R4 conftest 쓰기 허용 | 잡힘 | tests/integration/test_worktree.py:135: AssertionError
+R4 변조 호출 즉시 무효 기록 제거 | 잡힘 |                 raise GitError("시험: 재시도 복사본 준비 실패")
+R4 리뷰 출력 오류 재시도 안 함 | 잡힘 | tests/integration/test_m3_cross_review_fixes.py:812: AssertionError
+R4 무효 리뷰를 구현 결함으로 | 잡힘 | E       AssertionError: assert ('blocked', 3) == ('blocked', 0)
+R4 필수 검사 인자 미비교 | 잡힘 | >       with pytest.raises(ValueError, match="표준 도구 명령이 아닌 필수 검사"):
+R4 검사 이름 중복 허용 | 잡힘 | >       with pytest.raises(ValueError, match="검사 이름 중복"):
+R4 복사본 실패 시 남은 검사 중단 | 잡힘 |                 raise GitError("시험: 검사 복사본 준비 실패")
+R4 Codex 요청 모델 미기록 | 잡힘 | tests/unit/test_codex_adapter.py:118: AssertionError
+D9 리뷰 로그 즉시 기록 요청 | 잡힘 | tests/integration/test_m3_d9_fixes.py:83: AssertionError
+D9 리뷰 로그를 회차 중에 씀 | 잡힘 | E       AssertionError: A가 끝난 뒤에도 B 호출 시점에 A의 로그가 없어야 한다
+D9 파일 수준 억제 통과 | 잡힘 | E       AssertionError: assert ('verified', 0) == ('verified', 1)
+D9 억제 목록 리뷰어 미전달 | 잡힘 | E       KeyError: 'added_suppressions'
+R5 복사본 상위 설정 허용 | 잡힘 | >       with pytest.raises(GitError, match="상위에 검사 도구 설정"):
+R5 복사본을 작업 공간 아래에 | 잡힘 |         with pytest.raises(GitError, match="상위에 검사 도구 설정"):
+R5 실제 어댑터에 축소 검사 허용 | 잡힘 | >       with pytest.raises(ValueError, match="allow_reduced_checks"):
+R5 인터프리터 확인 제거 | 잡힘 | >       with pytest.raises(ValueError, match=message):
+R5 무시된 파일 감시 제거 | 잡힘 | E       AssertionError: assert ('295c21323acfae246ac8a90e35af72625061066c', 'e3b0c44298fc1c149afbf4c8996fb9242
+R5 리뷰 기타 예외 전파 | 잡힘 |             raise RuntimeError("시험: 리뷰 기록 실패")
+R5 Claude 첫 모델 기록 | 잡힘 | E       AssertionError: assert 'helper-small' == 'main-large'
+killed 107 / 107
