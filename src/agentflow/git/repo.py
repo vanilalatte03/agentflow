@@ -66,16 +66,34 @@ def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
 
     저장소 내용과 hook은 신뢰할 수 없는 입력이다 (v2 리뷰 2회차 지적).
     """
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
-    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
     try:
-        proc = _run(args, cwd, env)
+        proc = _run(args, cwd, _git_env())
     except (subprocess.SubprocessError, OSError) as exc:
         raise GitError(f"git {' '.join(args[:3])} 실행 실패: {exc}") from exc
     if check and proc.returncode != 0:
         raise GitError(
             f"git {' '.join(args[:3])} 실패 (exit {proc.returncode}): {proc.stderr[-500:]}"
         )
+    return proc.stdout
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    return env
+
+
+def run_git_bytes(args: Sequence[str], cwd: Path, stdin: bytes | None = None) -> bytes:
+    """바이트 출력용 git 호출. run_git과 같은 안전 설정과 환경 정리를 쓴다 (K18)."""
+    try:
+        proc = subprocess.run(  # noqa: S603  # nosec B603
+            [GIT, *_SAFE_CONFIG, *args],
+            cwd=cwd, input=stdin, capture_output=True, env=_git_env(), timeout=300,
+        )  # fmt: skip
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise GitError(f"git {' '.join(args[:2])} 실행 실패: {exc}") from exc
+    if proc.returncode != 0:
+        raise GitError(f"git {' '.join(args[:2])} 실패 (exit {proc.returncode})")
     return proc.stdout
 
 
@@ -205,13 +223,20 @@ class WorktreeManager:
         skip_top = {"objects", "logs"}
         for p in sorted(self.common_dir.rglob("*")):
             rel = p.relative_to(self.common_dir)
-            if rel.parts[0] in skip_top or "logs" in rel.parts[1:]:
+            if rel.parts[0] in skip_top or "logs" in rel.parts[1:] or p.name.endswith(".lock"):
+                # *.lock: git 작업 중 잠깐 생기는 잠금 파일. 실행 경로가 아니고, 사용자의
+                # 동시 git 작업 때문에 생겼다 사라지면 오탐이 난다 (K17).
                 continue
-            h.update(str(rel).encode() + b"\0")
-            if p.is_symlink():
-                h.update(b"L" + os.readlink(p).encode())
-            elif p.is_file():
-                h.update(hashlib.sha256(p.read_bytes()).digest())
+            try:
+                if p.is_symlink():
+                    body = b"L" + os.readlink(p).encode()
+                elif p.is_file():
+                    body = hashlib.sha256(p.read_bytes()).digest()
+                else:
+                    body = b"D"
+            except FileNotFoundError:
+                continue  # 읽는 사이 사라진 파일 (K17)
+            h.update(str(rel).encode() + b"\0" + body)
         pointer = wt.path / ".git"
         h.update(b"POINTER" + (pointer.read_bytes() if pointer.is_file() else b"<missing>"))
         return h.hexdigest()
@@ -228,6 +253,25 @@ class WorktreeManager:
         if path.exists():
             if not meta.exists():
                 raise GitError(f"기존 worktree에 기준 SHA 기록이 없음: {path}")
+            # 재사용 전에 정말 이 작업의 worktree인지 확인한다 (K19): 등록된 worktree이고
+            # 기대한 브랜치에 있어야 한다. 아니면 쓰지 않는다.
+            registered = self._registered_worktrees()
+            if path.resolve() not in registered:
+                raise GitError(f"등록되지 않은 worktree 디렉터리: {path}")
+            if registered[path.resolve()] != f"refs/heads/{branch}":
+                raise GitError(f"worktree가 기대한 브랜치({branch})에 있지 않음: {path}")
+            return Worktree(path, branch, meta.read_text().strip())
+        run_git(["worktree", "prune"], self.repo)  # 디렉터리가 지워진 등록 정보를 정리한다
+        branch_exists = bool(
+            run_git(["rev-parse", "--verify", "-q", f"refs/heads/{branch}"], self.repo, check=False)
+        )
+        if branch_exists:
+            # 디렉터리만 사라지고 브랜치가 남은 경우: 이전 작업을 이어가도록 다시 연결한다 (K19).
+            # 기준 SHA를 모르면 이어갈 수 없으므로 차단한다.
+            if not meta.exists():
+                raise GitError(f"브랜치 {branch}는 있으나 기준 SHA 기록이 없음")
+            self.root.mkdir(parents=True, exist_ok=True)
+            run_git(["worktree", "add", "-q", str(path), branch], self.repo)
             return Worktree(path, branch, meta.read_text().strip())
         if is_dirty(self.repo):
             raise DirtyRepositoryError(
@@ -244,6 +288,19 @@ class WorktreeManager:
             meta.unlink(missing_ok=True)
             raise
         return Worktree(path, branch, base)
+
+    def _registered_worktrees(self) -> dict[Path, str]:
+        """등록된 worktree 경로와 그 브랜치 (detached면 빈 문자열)."""
+        out = run_git(["worktree", "list", "--porcelain"], self.repo)
+        found: dict[Path, str] = {}
+        current: Path | None = None
+        for line in out.splitlines():
+            if line.startswith("worktree "):
+                current = Path(line[len("worktree ") :]).resolve()
+                found[current] = ""
+            elif line.startswith("branch ") and current is not None:
+                found[current] = line[len("branch ") :]
+        return found
 
     def snapshot(self, wt: Worktree, message: str) -> Snapshot:
         """worktree의 현재 상태를 오케스트레이터 이름으로 커밋하고 SHA를 돌려준다."""
@@ -265,13 +322,9 @@ class WorktreeManager:
         """
         dest = self.root / "exports" / f"{sha[:12]}-{uuid.uuid4().hex[:8]}"
         try:
-            listing = subprocess.run(  # noqa: S603  # nosec B603
-                [GIT, "ls-tree", "-r", "-z", "--full-tree", sha],
-                cwd=self.repo,
-                capture_output=True,
-                check=True,
-                timeout=120,
-            ).stdout.decode("utf-8", errors="surrogateescape")
+            listing = run_git_bytes(["ls-tree", "-r", "-z", "--full-tree", sha], self.repo).decode(
+                "utf-8", errors="surrogateescape"
+            )
             entries: list[tuple[str, str, str]] = []
             for item in filter(None, listing.split("\0")):
                 meta_part, rel = item.split("\t", 1)
@@ -281,14 +334,7 @@ class WorktreeManager:
                 entries.append((mode, oid, rel))
             dest.mkdir(parents=True)
             batch = "".join(f"{oid}\n" for _m, oid, _r in entries).encode()
-            raw = subprocess.run(  # noqa: S603  # nosec B603
-                [GIT, "cat-file", "--batch"],
-                cwd=self.repo,
-                input=batch,
-                capture_output=True,
-                check=True,
-                timeout=300,
-            ).stdout
+            raw = run_git_bytes(["cat-file", "--batch"], self.repo, stdin=batch)
             pos = 0
             for mode, oid, rel in entries:
                 header_end = raw.index(b"\n", pos)

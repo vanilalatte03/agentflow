@@ -245,6 +245,20 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            if False:",
         "공유 .git 변경 무시",
     ),
+    # K16~K19
+    (
+        "src/agentflow/domain/plan.py",
+        "    if len({k.lower() for k in keys}) != len(keys):",
+        "    if len(set(keys)) != len(keys):",
+        "대소문자 무시 키 중복 허용",
+    ),
+    ("src/agentflow/git/repo.py", ' or p.name.endswith(".lock"):', ":", "잠금 파일 오탐"),
+    (
+        "src/agentflow/git/repo.py",
+        "            if path.resolve() not in registered:",
+        "            if False:",
+        "미등록 디렉터리 재사용",
+    ),
 ]
 
 

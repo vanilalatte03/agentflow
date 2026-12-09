@@ -84,8 +84,9 @@ def validate_plan(tasks: Sequence[TaskSpec], requirement_ids: Iterable[str]) -> 
             raise PlanValidationError(
                 f"작업 키 형식 오류: {key!r} (영문, 숫자, '.', '_', '-'만, 64자 이하)"
             )
-    if len(keys) != len(set(keys)):
-        raise PlanValidationError("작업 키 중복")
+    if len({k.lower() for k in keys}) != len(keys):
+        # 대소문자만 다른 키는 macOS, Windows에서 같은 worktree 디렉터리가 된다 (K16)
+        raise PlanValidationError("작업 키 중복 (대소문자 무시)")
     key_set = set(keys)
     for t in tasks:
         if len(set(t.requirement_ids)) != len(t.requirement_ids):

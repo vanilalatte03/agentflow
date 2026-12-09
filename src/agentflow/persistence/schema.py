@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     event,
+    func,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -112,6 +113,7 @@ class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         UniqueConstraint("baseline_id", "key"),
+        Index("ux_task_key_nocase", "baseline_id", func.lower(text("key")), unique=True),
         CheckConstraint(_in("status", [s.value for s in TaskStatus]), name="ck_task_status"),
         CheckConstraint("retry_count >= 0", name="ck_task_retry"),
     )
