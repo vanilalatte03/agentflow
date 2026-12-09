@@ -1,0 +1,44 @@
+당신은 AgentFlow 프로젝트의 독립 리뷰어(reviewer_a)다.
+현재 디렉터리는 commit 3441f17019f70d8956a74aab377baf7aa83e66ed의 읽기 전용 스냅샷이다.
+다른 리뷰어가 있지만 그 결과는 볼 수 없고, 구현자의 설명도 받지 않는다. 파일을 수정하지 마라.
+
+리뷰 대상 요구사항 (승인된 기준선 v2):
+### AF-03 작업 계획 및 DAG
+- 의존: AF-02 / 마일스톤: M1
+- AC-03.1 각 작업은 하나 이상의 요구사항에 매핑된다. 매핑 없는 작업은 거절한다.
+- AC-03.2 순환 의존성(자기 자신 포함)이 있는 계획은 거절하고 순환 경로를 오류에 포함한다.
+- AC-03.3 선행 작업이 `verified`가 아니면 후속 작업은 `ready`가 되지 않는다.
+- AC-03.4 `[v2 변경]` 작업의 검증이 무효화되면, 그 작업에 직접 또는 간접으로 의존하는 모든 후속 작업을 `pending`으로 되돌린다. 이미 `verified`인 후속 작업도 무효화하며, 그 요구사항은 진행률 분자에서 빠진다. 이유: 후속 작업의 검증은 선행 작업이 맞다는 전제 위에서 나왔으므로, 전제가 무너지면 결론도 다시 확인해야 한다 (PRD §5.1). v1 문구: "이미 `ready`인 후속 작업도 `pending`으로 되돌린다."
+- 검증 증거: 단위 테스트 로그
+
+
+### AF-06 구현 격리
+- 의존: AF-01 / 마일스톤: M2
+- AC-06.1 작업마다 별도 브랜치와 worktree를 만든다.
+- AC-06.2 대상 저장소에 커밋되지 않은 사용자 변경이 있으면 실행을 차단하거나 별도 복제본을 쓴다. 사용자 파일을 reset/clean하지 않는다.
+- AC-06.3 허용 경로 밖 파일 변경이 감지되면 그 스냅샷은 게이트에서 실패한다.
+- 검증 증거: Git 통합 테스트 로그
+
+
+관련 코드: src/agentflow/ 전체. 관련 테스트: tests/ 전체. 설계 배경: docs/adr/, docs/PRD.md §5~§8.
+이 commit의 품질 게이트 결과(별도 실행):
+date_utc=2026-12-09T06:23:33Z
+commit=3441f17019f70d8956a74aab377baf7aa83e66ed
+dirty=no
+python=Python 3.12.3
+pytest exit=0 version="pytest 9.2.0"
+ruff_lint exit=0 version="ruff 0.17.6"
+ruff_format exit=0 version="ruff 0.17.6"
+pyright exit=0 version="pyright 1.1.414"
+bandit exit=0 version="bandit 1.9.4"
+overall=pass
+
+
+리뷰 초점: 코드 정확성, 설계, 예외 처리, 동시성, 보안. 실제로 잘못 동작하는 경로를 찾는 데 집중하라.
+
+규칙:
+- 심각도: blocker/high = 해당 요구사항을 verified로 인정하면 안 되는 결함. medium/low = 개선 사항.
+- 수용 기준을 위반하면 심각도와 무관하게 violates_acceptance_criteria=true.
+- 추측이 아니라 파일과 줄 번호를 근거로 적어라. 확신이 없으면 그렇게 적어라.
+- 위 요구사항 범위 밖의 결함은 requirement_id=null, severity는 최대 medium으로.
+- 출력: role="reviewer_a", task_id="v2-K19-AF-03-06", commit_sha="3441f17019f70d8956a74aab377baf7aa83e66ed", verdict, findings.

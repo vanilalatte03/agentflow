@@ -126,6 +126,8 @@ class Task(Base):
     retry_count: Mapped[int] = mapped_column(default=0)
     branch: Mapped[str | None] = mapped_column(default=None)
     worktree_path: Mapped[str | None] = mapped_column(default=None)
+    base_sha: Mapped[str | None] = mapped_column(default=None)
+    """작업 공간을 처음 만들 때의 기준 SHA. 메타 파일과 대조해 조작을 감지한다."""
     snapshot_sha: Mapped[str | None] = mapped_column(default=None)
     """현재 리뷰·검증 대상 스냅샷. 재시도마다 바뀐다."""
     verified_sha: Mapped[str | None] = mapped_column(default=None)

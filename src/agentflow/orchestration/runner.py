@@ -226,7 +226,9 @@ class TaskRunner:
                 # 공유 .git(config, hooks, refs 등)이 바뀌었다. 심어진 설정이 실행되지 않도록
                 # git을 한 번도 부르지 않고 차단한다. 되돌리지도 않는다 (사람 확인 필요, K10).
                 return self._block(
-                    run_id, task_id, "구현 에이전트 실행 중 공유 .git 변경 감지 (보안, K10)"
+                    run_id,
+                    task_id,
+                    "구현 에이전트 실행 중 공유 .git 변경 감지 (작업 공간 메타 포함, 보안)",
                 )
             if user_before is not None and self._user_repo_state() != user_before:
                 # 에이전트가 작업 공간 밖(사용자 저장소)을 바꿨거나 사용자가 동시에 작업했다.
@@ -296,12 +298,12 @@ class TaskRunner:
             if not self._dependencies_still_verified(task_id):
                 # 실행 중에 선행 작업 검증이 무효화되었다. 이 작업의 결함이 아니므로 재시도 예산을
                 # 쓰지 않고 곧바로 PENDING으로 돌린다 (기준선 v2 AC-03.4).
-                self._move(
-                    run_id,
-                    task_id,
-                    TaskEvent.DEPENDENCY_INVALIDATED,
-                    {"reason": "선행 작업 검증 상실"},
-                )
+                with self._sf.begin() as s:
+                    apply_event(
+                        s, run_id, task_id, TaskEvent.DEPENDENCY_INVALIDATED,
+                        {"reason": "선행 작업 검증 상실"},
+                    )  # fmt: skip
+                    sync_requirement_statuses(s, task_id)  # 요구사항 상태도 갱신 (K19 재리뷰 A)
                 return TaskStatus.PENDING
             if not await self._integrate(run_id, ctx, sha):
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
@@ -325,9 +327,23 @@ class TaskRunner:
         return self._config.workspace.export(sha)
 
     def _prepare_workspace(self, ctx: _TaskContext) -> Worktree | None:
+        """작업 공간을 준비하고 기준 SHA를 DB 기록과 대조한다.
+
+        처음 만들 때 DB에 기준 SHA를 남기고, 이후에는 메타 파일 값이 DB와 같아야 한다.
+        다르면 누군가(에이전트 포함) 메타 파일을 바꾼 것이다 (K19 재리뷰 A high).
+        """
         if self._config.workspace is None:
             return None
-        return self._config.workspace.prepare(ctx.key, ctx.baseline_version)
+        wt = self._config.workspace.prepare(ctx.key, ctx.baseline_version)
+        with self._sf.begin() as s:
+            task = s.get_one(Task, ctx.task_id)
+            if task.base_sha is None:
+                task.base_sha = wt.base_sha
+            elif task.base_sha != wt.base_sha:
+                raise GitError(
+                    f"기준 SHA 기록 불일치 (DB {task.base_sha[:12]}, 메타 {wt.base_sha[:12]})"
+                )
+        return wt
 
     def _take_snapshot(
         self, run_id: int, ctx: _TaskContext, wt: Worktree | None, impl_result: AgentResult

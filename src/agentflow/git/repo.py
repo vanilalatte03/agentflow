@@ -79,7 +79,14 @@ def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
 
 def _git_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
-    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "LC_ALL": "C",
+        # 저장소 밖 설정(~/.gitconfig, /etc/gitconfig)을 읽지 않는다. 에이전트가 전역 설정에
+        # filter 등을 심어 오케스트레이터의 git 호출로 실행시키는 경로를 끊는다 (K19 재리뷰 A).
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    })  # fmt: skip
     return env
 
 
@@ -103,6 +110,7 @@ def _run(args: Sequence[str], cwd: Path, env: dict[str, str]) -> subprocess.Comp
         cwd=cwd,
         capture_output=True,
         text=True,
+        errors="surrogateescape",  # UTF-8이 아닌 파일 이름에도 예외 없이 (K19 재리뷰 A)
         env=env,
         timeout=120,
     )
@@ -162,6 +170,10 @@ def glob_match(path: str, pattern: str) -> bool:
 
 
 def path_allowed(path: str, allowed: Sequence[str]) -> bool:
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False  # UTF-8이 아닌 파일 이름은 허용하지 않는다
     if any(glob_match(path, pat) for pat in ALWAYS_FORBIDDEN):
         return False
     return any(glob_match(path, pat) for pat in allowed)
@@ -179,8 +191,8 @@ def changed_paths(cwd: Path, base: str, sha: str) -> list[str]:
     기본 rename 감지를 쓰면 허용 경로 밖 파일을 안으로 옮겨도 원래 경로가 보이지 않는다
     (v2 리뷰 1회차 high). -z: 공백이나 비ASCII 경로가 따옴표나 이스케이프로 바뀌지 않게 한다.
     """
-    out = run_git(["diff", "--name-only", "--no-renames", "-z", base, sha], cwd)
-    return sorted(p for p in out.split("\0") if p)
+    out = run_git_bytes(["diff", "--name-only", "--no-renames", "-z", base, sha], cwd)
+    return sorted(p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p)
 
 
 @dataclass(frozen=True)
@@ -239,6 +251,9 @@ class WorktreeManager:
             h.update(str(rel).encode() + b"\0" + body)
         pointer = wt.path / ".git"
         h.update(b"POINTER" + (pointer.read_bytes() if pointer.is_file() else b"<missing>"))
+        # 기준 SHA 메타 파일도 에이전트가 쓸 수 있는 위치에 있다 (K19 재리뷰 A high).
+        meta = self.root / f"{wt.path.name}.base"
+        h.update(b"META" + (meta.read_bytes() if meta.is_file() else b"<missing>"))
         return h.hexdigest()
 
     def prepare(self, task_key: str, baseline_version: int) -> Worktree:
@@ -250,6 +265,11 @@ class WorktreeManager:
         branch = f"agentflow/v{baseline_version}/{task_key}"
         path = self.root / name
         meta = self.root / f"{name}.base"
+        if is_dirty(self.repo):
+            # 새로 만들 때뿐 아니라 재사용, 재연결 때도 같은 정책 (K19 재리뷰 A, B)
+            raise DirtyRepositoryError(
+                "대상 저장소에 커밋되지 않은 변경이 있어 작업을 시작하지 않음 (사용자 파일 보호)"
+            )
         if path.exists():
             if not meta.exists():
                 raise GitError(f"기존 worktree에 기준 SHA 기록이 없음: {path}")
@@ -273,10 +293,6 @@ class WorktreeManager:
             self.root.mkdir(parents=True, exist_ok=True)
             run_git(["worktree", "add", "-q", str(path), branch], self.repo)
             return Worktree(path, branch, meta.read_text().strip())
-        if is_dirty(self.repo):
-            raise DirtyRepositoryError(
-                "대상 저장소에 커밋되지 않은 변경이 있어 작업을 시작하지 않음 (사용자 파일 보호)"
-            )
         base = head_sha(self.repo)
         self.root.mkdir(parents=True, exist_ok=True)
         # 기준 SHA를 먼저 기록한다. worktree 생성 뒤에 기록하면 그 사이에 죽었을 때

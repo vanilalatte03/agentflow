@@ -259,6 +259,25 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            if False:",
         "미등록 디렉터리 재사용",
     ),
+    # K16~K19 재리뷰 지적
+    (
+        "src/agentflow/git/repo.py",
+        '        h.update(b"META" + (meta.read_bytes() if meta.is_file() else b"<missing>"))',
+        "        pass",
+        "기준 SHA 메타 파일 지문 제외",
+    ),
+    (
+        RUNNER,
+        "            elif task.base_sha != wt.base_sha:",
+        "            elif False:",
+        "DB 기준 SHA 대조 제거",
+    ),
+    (
+        "src/agentflow/git/repo.py",
+        '        "GIT_CONFIG_GLOBAL": os.devnull,\n',
+        "",
+        "전역 git 설정 읽기",
+    ),
 ]
 
 

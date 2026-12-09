@@ -1,0 +1,78 @@
+{
+  "_meta": {
+    "commit_sha": "3441f17019f70d8956a74aab377baf7aa83e66ed",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 13,
+    "duration_ms": 119887,
+    "estimated_list_cost_usd": 0.8070344,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-K19-AF-03-06",
+    "commit_sha": "3441f17019f70d8956a74aab377baf7aa83e66ed",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 252,
+        "description": "AC-06.3 허용 경로 검사의 기준 SHA를 작업 공간 루트에 있는 평문 메타 파일(`<root>/v<ver>-<key>.base`)에서 읽습니다. 이 파일은 worktree 바로 옆(`../v1-key.base`)에 있어 구현 에이전트가 쓸 수 있습니다. 그런데 무결성 지문(integrity_fingerprint)도, user_repo_state도 이 파일을 보지 않습니다. 재시도 때마다 prepare()가 이 파일을 다시 읽고(L263, L275), snapshot()은 `changed_paths(wt.path, wt.base_sha, sha)`(L312)로 누적 변경을 계산합니다. 그래서 다음 순서로 검사를 우회할 수 있습니다. (1) 1회차: 허용 경로 밖 파일 X를 바꾼다. 스냅샷 S1은 AC-06.3에 걸려 실패하고 재시도로 간다. (2) 2회차: 메타 파일에 S1의 SHA(또는 `HEAD~1` 같은 리비전)를 써 둔다. (3) 3회차: prepare가 조작된 base를 읽는다. diff(S1..S3)에는 X가 없으므로 check:allowed_paths가 passed가 된다. 그 결과 X 변경을 담은 S3가 verified_sha가 됩니다. 기본 max_fix_retries=3이라 이 경로에 도달할 수 있습니다. 덧붙여 base 값을 검증하지 않고 git diff의 리비전 인자로 넘기므로 `--output=/path` 같은 값을 넣으면 옵션으로 해석됩니다(옵션 주입). 파일을 임의 경로에 쓰게 되고 diff 결과는 비게 됩니다.",
+        "evidence": "repo.py:252 `meta = self.root / f\"{name}.base\"`; L263/L275 `Worktree(path, branch, meta.read_text().strip())`; L182 `run_git([\"diff\", \"--name-only\", \"--no-renames\", \"-z\", base, sha], cwd)`. base_sha는 DB 어디에도 저장되지 않습니다(grep base_sha: repo.py 외 사용처 없음). runner.py:212는 매 반복마다 _prepare_workspace를 호출합니다.",
+        "suggested_test": "FakeAdapter 구현 에이전트를 둡니다. 1회차에 허용 밖 파일을 수정하고, 2회차에 `../<name>.base`에 이전 HEAD SHA를 쓰고, 3회차에 허용 경로 파일만 수정합니다. 최종 verified_sha의 diff(원래 base..sha)에 허용 밖 파일이 남아 있으면 실패해야 합니다. 수정안: 기준 SHA를 작업 생성 시 DB(Task)에 기록하고 그 값만 쓴다. 또는 메타 값이 40/64자리 hex이고 DB 값과 일치하는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 182,
+        "description": "changed_paths는 `-z`로 원시 바이트 경로를 받습니다. 그런데 run_git은 `text=True`(로케일 인코딩, strict)로 디코딩합니다. 에이전트가 UTF-8이 아닌 파일 이름(예: b'src/\\xff.py')을 만들면 UnicodeDecodeError가 납니다. run_git은 이 예외를 GitError로 바꾸지 않고(SubprocessError, OSError만 잡음), _take_snapshot도 GitError만 잡습니다(runner.py:351). 그래서 예외가 run_task/run_project 밖으로 전파됩니다. 작업은 RUNNING, Run은 running 상태로 남고(lease 복구 없음), AC-06.3이 요구하는 '게이트 실패'로 기록되지 않습니다. 잘못된 통과는 아니지만 실행 전체가 중단되는 경로입니다. 실제로 재현하지는 않았고, subprocess의 text 모드가 기본적으로 strict 디코딩한다는 점에 근거한 판단입니다.",
+        "evidence": "repo.py:100-108 `_run(... text=True ...)`, repo.py:71 `except (subprocess.SubprocessError, OSError)`, runner.py:349-352 `except GitError`",
+        "suggested_test": "worktree에 os.fsencode가 아닌 바이트 이름(b'src/\\xff.py')으로 파일을 만든 뒤 snapshot()을 호출하면 GitError가 나야 하고, runner는 작업을 RETRY_WAIT 또는 BLOCKED로 보내야 한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 253,
+        "description": "사용자 저장소가 dirty인지(is_dirty) 새 브랜치를 만들 때만 확인합니다. 기존 worktree를 재사용하는 경로(L253-263)와 브랜치에 다시 연결하는 경로(L268-275)에서는 확인하지 않고 그대로 실행합니다. worktree가 사용자 작업 트리와 분리되어 있고 reset/clean을 하지 않으므로 AC-06.2를 직접 위반하지는 않습니다. 다만 '차단' 정책을 일관되게 적용하지 않으며, 이 경우를 다루는 테스트도 없습니다.",
+        "evidence": "repo.py:276 `if is_dirty(self.repo):`는 신규 생성 경로에만 있습니다.",
+        "suggested_test": "1회차 실패 뒤 사용자 저장소에 추적되지 않은 파일을 추가하고 재시도합니다. 정책에 맞게 차단되는지, 또는 진행해도 사용자 파일이 그대로인지 검증합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 865,
+        "description": "invalidate_task는 실행 중(RUNNING/REVIEWING/VALIDATING/INTEGRATING)인 후속 작업을 즉시 pending으로 돌리지 않습니다. 실행 루프가 나중에 확인할 때 돌립니다. verified가 되는 경로는 _mark_verified의 잠금 후 재확인이 막으므로 잘못된 verified는 생기지 않습니다. 다만 AC-03.4의 '모든 후속 작업을 pending으로' 문구와 달리 일시적으로 다른 상태가 보입니다. 또 프로세스가 중단되면(lease 복구는 M1 한계) 그 작업이 pending으로 돌아가지 않습니다. 그리고 INTEGRATING→PENDING 경로(runner.py:296-305)는 sync_requirement_statuses를 호출하지 않아 요구사항 상태가 in_progress로 남습니다.",
+        "evidence": "runner.py:865 주석, runner.py:299-305(sync_requirement_statuses 호출 없음)",
+        "suggested_test": "후속 작업이 REVIEWING일 때 선행을 무효화하고 run_task가 끝난 뒤, 작업이 PENDING이고 매핑된 요구사항 상태가 'pending'인지 확인합니다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 61,
+        "description": "_SAFE_CONFIG는 hooksPath와 fsmonitor만 덮어씁니다. 저장소 밖 설정(~/.gitconfig, $XDG_CONFIG_HOME/git/config)은 무결성 지문에 들어가지 않습니다. 에이전트가 전역 설정에 filter.<x>.clean을 추가하고 worktree에 `.gitattributes`(`* filter=x`)를 두면, 오케스트레이터의 `git add -A`(snapshot)에서 그 명령이 실행될 수 있습니다. .gitattributes는 ALWAYS_FORBIDDEN이지만 그 검사는 커밋 뒤에 합니다. K10에서 정한 '에이전트 호출 뒤 git이 에이전트가 심은 설정을 실행하지 않는다'는 원칙의 빈틈입니다. 실제로 재현하지는 않았습니다.",
+        "evidence": "repo.py:61 `_SAFE_CONFIG = [\"-c\", \"core.hooksPath=/dev/null\", \"-c\", \"core.fsmonitor=false\"]`; repo.py:307 `run_git([\"add\", \"-A\"], wt.path)`",
+        "suggested_test": "GIT_CONFIG_GLOBAL을 임시 파일로 지정하고 그 안에 filter clean 명령을 심습니다. worktree에 .gitattributes를 둔 뒤 snapshot()을 호출하고, 그 명령이 실행되지 않는지 확인합니다. 대안: 전역/시스템 설정을 끄는 환경(GIT_CONFIG_GLOBAL=/dev/null, GIT_CONFIG_NOSYSTEM=1)으로 실행한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
