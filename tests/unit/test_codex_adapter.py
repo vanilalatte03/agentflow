@@ -105,3 +105,14 @@ def test_strict_schema_requires_every_field_and_inlines_refs() -> None:
     assert set(finding["required"]) == set(finding["properties"])
     assert finding["additionalProperties"] is False
     assert "minLength" not in json.dumps(s) and "default" not in json.dumps(s)
+
+
+async def test_requested_model_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3 교차 리뷰 4회차 B (AC-07.5): -m으로 지정한 모델을 결과에 남긴다 (교차 모델 판정용)."""
+    rec = tmp_path / "rec.json"
+    monkeypatch.setenv("FAKE_CODEX_RECORD", str(rec))
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", "ok_review")
+    out = await adapter(tmp_path).run(request(workdir=str(tmp_path), model="gpt-x"))
+    argv: list[str] = json.loads(rec.read_text())["argv"]
+    assert argv[argv.index("-m") + 1] == "gpt-x"
+    assert out.model == "gpt-x"

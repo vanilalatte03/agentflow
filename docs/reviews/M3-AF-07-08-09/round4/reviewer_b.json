@@ -1,0 +1,95 @@
+{
+  "_meta": {
+    "commit_sha": "59a689db5984a970d9dd06bb676b109e3234f0f2",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 532547,
+      "cached_input_tokens": 466944,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3918,
+      "reasoning_output_tokens": 684
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 98135,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "59a689db5984a970d9dd06bb676b109e3234f0f2",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-07.4",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 828,
+        "description": "리뷰 복사본의 변경을 감지한 뒤 재시도용 복사본 준비가 실패하면, 변경을 일으킨 리뷰 호출이 성공으로 남는다.",
+        "evidence": "748행에서 완료된 호출을 succeeded로 저장한다. 825~829행은 감지한 변경을 메모리에만 보관한다. 재시도의 _export가 GitError를 내면 835행의 TaskGroup이 예외를 전파하여 841~877행의 무효화와 리뷰 저장이 실행되지 않는다. 348~360행의 GitError 처리도 해당 호출을 무효화하지 않는다.",
+        "suggested_test": "리뷰 A가 자기 복사본의 파일을 변경하고 정상 응답한 다음, 재시도용 복사본 준비에서만 GitError가 발생하도록 한다. 최초 A 호출이 failed이며 복사본 변경 사유가 기록되는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-07.5",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 231,
+        "description": "두 Codex 리뷰에 서로 다른 모델을 명시해도 실행 기록은 교차 모델을 false로 표시한다.",
+        "evidence": "112~113행에서 역할별 모델을 CLI에 전달하지만 결과 모델은 항상 None이다. runner.py 886~905행은 결과 모델만 사용한다. 동일 어댑터의 모델 차이를 검증하는 테스트는 테스트 어댑터가 모델 값을 반환하는 경로를 사용한다. 실제 Claude/Codex 교차 실행 기록은 docs/evidence/m3/real-run-20261209T081245Z/summary.json 226~230행에서 확인했다.",
+        "suggested_test": "서로 다른 모델을 요청하는 두 Codex 호출의 명령 인자와 reviews_recorded 이벤트를 함께 검사한다. 요청 모델과 실행에서 확인된 모델을 구별해 기록하는지도 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-08.1",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 162,
+        "description": "필수 도구 설정이 버전 조회만 수행해도 실제 검사를 통과한 것으로 기록될 수 있다.",
+        "evidence": "is_standard_tool_check는 실행기와 모듈 이름, 별도 버전 명령을 확인하고 검사 인자의 의미는 확인하지 않는다. 읽기 전용 확인에서 pytest 검사 인자가 --version인 설정이 표준 검사로 인정됐고, 설치된 pytest의 버전 조회는 종료 코드 0을 반환했다. 98~99행은 이 종료 코드를 검사 통과로 처리한다. tests/integration/test_m3_cross_review_fixes.py 682~695행은 다른 실행기로 바꾼 경우만 거부하는지 확인한다.",
+        "suggested_test": "실패하는 테스트가 들어 있는 fixture에 버전 조회 전용 pytest 설정을 적용하고, 러너가 설정을 거부하거나 작업의 verified 전이를 차단하는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-08.1",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 59,
+        "description": "같은 이름의 검사 두 개를 구성하면 앞 검사의 로그가 덮어써져 각 결과에 대응하는 로그를 보존할 수 없다.",
+        "evidence": "runner.py 178행은 이름을 집합으로 바꿔 필수 검사 존재를 확인하며 중복 이름을 거부하지 않는다. 926~933행은 한 회차의 모든 검사에 같은 로그 디렉터리를 전달한다. checks.py 59~60행은 이름만으로 파일 경로를 만들고 덮어쓴다. runner.py 948~949행은 두 결과에 같은 경로를 저장한다.",
+        "suggested_test": "같은 이름으로 출력과 종료 코드가 서로 다른 두 검사를 구성한다. 설정이 거부되거나 각 결과의 로그 경로에서 해당 실행의 출력을 확인할 수 있어야 한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 931,
+        "description": "수정 회차에서 검사 하나의 복사본 준비가 일시적으로 실패하면 나머지 검사가 생략되고, 이미 실행한 검사 결과도 DB에 저장되지 않는다.",
+        "evidence": "_validate는 각 검사 직전에 복사본을 준비하고 모든 검사가 끝난 뒤 937~953행에서 결과를 한꺼번에 저장한다. 중간의 _export가 GitError를 내면 368~369행에서 차단되므로 이후 검사에는 실행 기회가 없고 앞선 검사의 종료 코드·버전·로그 경로도 DB에 남지 않는다. tests/integration/test_m3_cross_review_fixes.py 421~442행은 두 회차 모두 복사본 준비가 성공하는 경우를 검증한다.",
+        "suggested_test": "수정 회차에서 두 번째 검사에만 일시적인 복사본 준비 실패를 주입한다. 해당 검사에 실패 기록이 남고, 앞서 완료한 결과가 보존되며, 나머지 필수 검사와 설정된 E2E도 실행되는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-09.3",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 557,
+        "description": "기본 한도 3회와 차단 사유를 확인하는 테스트는 있지만, 제공된 스냅샷에서 해당 테스트의 실행 로그를 확인하지 못했다.",
+        "evidence": "557~569행과 tests/e2e/test_vertical_slice.py 191~209행은 최초 실행과 수정 3회 후 blocked 및 사유를 검증한다. M3 실실행 요약은 retry_count=2에서 verified로 끝난다. 계약·게이트·스키마 관련 테스트 25개를 읽기 전용으로 재실행해 통과했으나, 임시 파일 쓰기 권한 요청이 거부되어 한도 초과 통합 테스트는 재실행하지 못했다.",
+        "suggested_test": "기본 한도 및 한도 초과 테스트를 실행한 원본 로그를 대상 SHA와 함께 M3 검증 증거에 남긴다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}

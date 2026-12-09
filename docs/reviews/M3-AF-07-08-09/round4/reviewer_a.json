@@ -1,0 +1,99 @@
+{
+  "_meta": {
+    "commit_sha": "59a689db5984a970d9dd06bb676b109e3234f0f2",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 20,
+    "duration_ms": 127908,
+    "estimated_list_cost_usd": 1.0531802000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "59a689db5984a970d9dd06bb676b109e3234f0f2",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 826,
+        "description": "Malformed reviewer output is charged to the implementer as a code defect. A reviewer is retried only when its status is ERROR or its copy was changed (runner.py:826). A reviewer that finishes with COMPLETED status but returns unparsable JSON, a schema violation, or the wrong role/task/SHA is not retried. It becomes an InvalidReview, and evaluate_reviews (gate.py:68-75) turns it into a HIGH Finding: 'reviewer_x 리뷰를 받지 못함'. The runner then takes the CHANGES_REQUESTED path (runner.py:382-392). The result: (1) the implementer gets a 'defect' it cannot fix, as if it were structured defect feedback (AC-09.1 intent); (2) the implementer's retry budget is spent; (3) the task ends BLOCKED with blocked_reason '수정 재시도 한도 초과' instead of the real cause, a reviewer output failure (the reason AC-09.3 records is misleading). This contradicts PRD §6 (line 114): '파싱 실패는 성공이 아니라 실행 오류다'. It also contradicts the _review docstring and the test comment, which say reviewer failures do not spend the implementer budget.",
+        "evidence": "tests/e2e/test_vertical_slice.py:236 says '리뷰어 실행 오류나 무효 출력은 리뷰어만 한 번 더 시도한다 (구현 예산 미소모)'. But the parse_failure case does not retry the reviewer (status=COMPLETED, so retryable=False). The test still passes only because max_fix_retries=0, so it never checks the budget claim.",
+        "suggested_test": "In the parse_failure and sha_mismatch cases with max_fix_retries=3, assert that the reviewer is called twice, fake.calls(IMPL)==1, retry_count==0, and that blocked_reason/env_error names the reviewer output failure instead of '한도'.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/git/repo.py",
+        "line": 39,
+        "description": "ALWAYS_FORBIDDEN does not include gate-tool configuration or hook files. If allowed_paths includes a usual pattern like tests/** or src/**, the implementer can disable the gate without touching any forbidden path. Examples: tests/conftest.py with a pytest_sessionfinish hook that forces session.exitstatus = 0; a nested src/ruff.toml or src/pyproject.toml with [tool.ruff] exclude; pyproject/setup.cfg addopts='--co' if root files are allowed. The checks then pass in the exported copy. Only the LLM reviewers stand in the way. The AC-08.2 fixtures are written by the operator, so they do not cover a gate weakened by the agent. Whether this is in scope for AF-08 is unclear to me, so rated medium.",
+        "evidence": "ALWAYS_FORBIDDEN = ['**/.git/**', '**/.git', '**/.gitattributes', '**/.gitmodules', '**/.env', ...]; python_quality_checks (checks.py:199-204) honours repository-local config.",
+        "suggested_test": "Use the real four-tool gate with allowed_paths=['tests/**','src/**']. Have the implementer add tests/conftest.py that sets session.exitstatus=0 next to a failing test. Assert that the task is not verified, or that the change is rejected as a gate-config change.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/claude_code.py",
+        "line": 61,
+        "description": "Reviewer independence is enforced only at the prompt level. The Claude reviewers get the Read/Glob/Grep tools with no directory restriction, and the cwd is a copy under the workspace root (repo.py:349). Adapter logs from earlier fix rounds, including the other reviewer's full output (claude_code.py:260-265, codex.py:241-246), and the SQLite DB are on the same filesystem. In fix rounds a reviewer could read the other reviewer's earlier verdict. Also, in the round-2 retry inside a single round, the other reviewer may already have written its log. AC-07.2 as written (input content test) is met, so this is not an AC violation. The independence claim in runtime/evidence is still weaker than the docs suggest. Whether real CLIs can reach those paths was not verified here.",
+        "evidence": "RolePolicy(\"Read,Glob,Grep\", \"plan\", ...) has no --add-dir or path restriction. Reviewer logs are written to the adapter log_dir, which is shared by roles.",
+        "suggested_test": "Integration test: write reviewer_b's log from the previous round, run reviewer_a with a fake executable that lists readable paths, and assert that the log directory is not reachable (or document the accepted risk in an ADR).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 930,
+        "description": "In _validate, if export raises GitError partway through the check loop, the checks that already ran are never stored as Verification rows: the DB write is at line 937, after the loop. The runner then blocks at line 368-369. The comment at 357-359 says the evidence for this fix round is kept even on environment errors (AC-09.2), but in this path the partial check evidence is lost.",
+        "evidence": "for spec in self._config.checks: cwd = await asyncio.to_thread(self._export, sha) ... ; the Verification inserts happen only after the loop.",
+        "suggested_test": "Make export fail on the 3rd call during validation and assert that Verification rows exist for the first checks.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 807,
+        "description": "If a reviewer coroutine is cancelled by a sibling's exception in the TaskGroup while `await asyncio.to_thread(self._export, sha)` is still running, the export thread keeps going and creates the copy directory. copy_dir is never assigned, so the finally block does not remove it. Exported snapshot copies then pile up under root/exports. Low impact, but it goes against the comment 'cancelled copies are not left behind'.",
+        "evidence": "copy_dir = await asyncio.to_thread(self._export, sha) sits outside the try/finally that does rmtree.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 162,
+        "description": "is_standard_tool_check checks only argv[0:6] and version_argv. Extra arguments after the module name are not limited, so a config such as ruff 'check --exit-zero' or pytest '--collect-only' passes the 'spoofed required check' guard at runner.py:190-196 while lowering the required-check floor. Config is operator-supplied, so the risk is low. The guard's stated goal (the floor cannot be bypassed, K24) is still only partly met.",
+        "evidence": "a[1:5] == ['-I','-B','-c',_LAUNCHER] and a[5] == spec.name; a[6:] is unchecked.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 367,
+        "description": "Automated validation runs while the task is still in REVIEWING. The REVIEWS_PASSED transition to VALIDATING happens only after validation has finished (line 393). The recorded state history and progress view never show a task as 'validating' while checks are actually running, and orphan recovery sees the task in REVIEWING during long pytest runs. Cosmetic or observability issue only.",
+        "evidence": null,
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

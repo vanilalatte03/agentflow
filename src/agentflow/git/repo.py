@@ -39,6 +39,11 @@ _COMMIT_CONFIG = [
 ALWAYS_FORBIDDEN = [
     "**/.git/**", "**/.git", "**/.gitattributes", "**/.gitmodules",
     "**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+    # 게이트 도구의 설정과 pytest 훅. 구현 에이전트가 게이트를 약하게 만들지 못하게 한다.
+    # 바꿔야 하면 사람이 직접 한다 (M3 교차 리뷰 4회차 A, K26)
+    "**/conftest.py", "**/pyproject.toml", "**/setup.cfg", "**/tox.ini", "**/pytest.ini",
+    "**/ruff.toml", "**/.ruff.toml", "**/pyrightconfig.json", "**/.bandit",
+    "**/sitecustomize.py", "**/usercustomize.py", "**/*.pth",
 ]  # fmt: skip
 
 

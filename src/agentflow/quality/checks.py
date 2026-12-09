@@ -160,14 +160,19 @@ runpy.run_module(m, run_name="__main__", alter_sys=True)
 
 
 def is_standard_tool_check(spec: CheckSpec) -> bool:
-    """이름과 같은 도구 모듈을 실행기로 돌리고, 같은 인터프리터로 그 도구의 버전을 묻는가."""
-    a = spec.argv
+    """표준 검사 묶음의 같은 이름 검사와 명령, 인자, 버전 명령이 정확히 같은가.
+
+    인자까지 비교한다. `pytest --version`이나 `ruff check --exit-zero`처럼 도구는 같아도
+    아무것도 검사하지 않는 설정을 필수 검사로 인정하지 않는다 (4회차 A, B).
+    """
+    if not spec.argv:
+        return False
+    canon = {c.name: c for c in python_quality_checks(spec.argv[0])}.get(spec.name)
     return (
-        spec.module == spec.name
-        and len(a) >= 6
-        and a[1:5] == ["-I", "-B", "-c", _LAUNCHER]
-        and a[5] == spec.name
-        and spec.version_argv == [a[0], "-I", "-m", spec.name, "--version"]
+        canon is not None
+        and spec.argv == canon.argv
+        and spec.version_argv == canon.version_argv
+        and spec.module == canon.module
     )
 
 

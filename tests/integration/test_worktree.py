@@ -120,6 +120,14 @@ def test_hook_marker_works_when_hooks_run(repo: Path) -> None:
         ("textkit/.env", False),
         (".env", False),
         ("textkit/key.pem", False),
+        # 게이트 도구 설정과 pytest 훅 (M3 교차 리뷰 4회차 A, K26)
+        ("tests/unit/conftest.py", False),
+        ("textkit/pyproject.toml", False),
+        ("textkit/ruff.toml", False),
+        ("tests/unit/pytest.ini", False),
+        ("textkit/pyrightconfig.json", False),
+        ("textkit/sitecustomize.py", False),
+        ("textkit/evil.pth", False),
     ],
 )
 def test_allowed_paths(path: str, allowed: bool) -> None:

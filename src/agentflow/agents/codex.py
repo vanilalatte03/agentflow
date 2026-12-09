@@ -162,8 +162,10 @@ class CodexAdapter:
         stdout = out_b.decode(errors="replace")
         stderr = err_b.decode(errors="replace")
         log_path = await asyncio.to_thread(self._write_log, request, prompt, stdout, stderr)
-        return self._interpret(proc.returncode, stdout, stderr, final, started, cli_version,
-                               log_path)  # fmt: skip
+        result = self._interpret(proc.returncode, stdout, stderr, final, started, cli_version,
+                                 log_path)  # fmt: skip
+        # 출력에 모델 이름이 없어 요청한 모델(-m)을 기록한다. 지정하지 않으면 모른다 (4회차 B)
+        return result.model_copy(update={"model": request.model}) if request.model else result
 
     def _interpret(
         self,
@@ -220,6 +222,7 @@ class CodexAdapter:
         *,
         usage: dict[str, Any] | None = None,
         log_path: str | None = None,
+        model: str | None = None,
     ) -> AgentResult:
         return AgentResult(
             status=status,
@@ -228,7 +231,7 @@ class CodexAdapter:
             error=error,
             duration_ms=int((time.monotonic() - started) * 1000),
             adapter=self.name,
-            model=None,  # Codex 출력에 모델 이름이 없다 (unknown)
+            model=model,
             cli_version=cli_version,
             usage=usage,
             log_path=log_path,

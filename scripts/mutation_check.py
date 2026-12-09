@@ -111,8 +111,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            cwd = await asyncio.to_thread(self._export, sha)\n            try:",
-        "            cwd = None\n            try:",
+        "                cwd = await self._export_async(sha)\n            except GitError",
+        "                cwd = None\n            except GitError",
         "작업 worktree에서 검사",
     ),
     (
@@ -448,12 +448,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                elif final and (result.status is AgentResultStatus.ERROR or tampered):",
-        "                elif False:",
-        "R2 리뷰어 2회 실패를 구현 결함으로",
-    ),
-    (
-        RUNNER,
         "                    await asyncio.to_thread(shutil.rmtree, copy_dir, True)",
         "                    pass",
         "R2 리뷰 복사본 방치",
@@ -461,14 +455,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     # M3 교차 모델 리뷰 3회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round3)
     (
         RUNNER,
-        "            cwd = await asyncio.to_thread(self._export, sha)\n            try:\n"
         "                results += await run_checks("
-        "[spec], cwd or self._config.workdir, log_dir)\n"
-        "            finally:\n                if cwd is not None:\n"
-        "                    await asyncio.to_thread(shutil.rmtree, cwd, True)\n",
-        "            cwd = self.__dict__.setdefault("
-        "sha, await asyncio.to_thread(self._export, sha))\n"
-        "            results += await run_checks([spec], cwd or self._config.workdir, log_dir)\n",
+        "[spec], cwd or self._config.workdir, log_dir)\n",
+        "                results += await run_checks(\n"
+        "                    self._config.checks[len(results) :], "
+        "cwd or self._config.workdir, log_dir\n"
+        "                )\n                break\n",
         "R3 검사들이 복사본 공유",
     ),
     (
@@ -512,6 +504,50 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         'module_missing = code == _MISSING_EXIT and f"{_MISSING_MARK}{spec.module}" in text',
         'module_missing = not passed and f"No module named {spec.module}" in text',
         "R3 출력 문구로 도구 없음 판정",
+    ),
+    # M3 교차 모델 리뷰 4회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round4)
+    (
+        REPO,
+        '    "**/conftest.py", "**/pyproject.toml", ',
+        '    "**/pyproject.toml", ',
+        "R4 conftest 쓰기 허용",
+    ),
+    (
+        RUNNER,
+        "                        _mark_attempt_invalid(s, attempt_id, tampered)",
+        "                        pass",
+        "R4 변조 호출 즉시 무효 기록 제거",
+    ),
+    (
+        RUNNER,
+        "                    and self._review_problem(result, role, ctx.key, sha) is not None",
+        "                    and False",
+        "R4 리뷰 출력 오류 재시도 안 함",
+    ),
+    (
+        RUNNER,
+        "                elif final and isinstance(item, InvalidReview):",
+        "                elif False:",
+        "R4 무효 리뷰를 구현 결함으로",
+    ),
+    (
+        CHECKS,
+        "        and spec.argv == canon.argv",
+        "        and spec.argv[:6] == canon.argv[:6]",
+        "R4 필수 검사 인자 미비교",
+    ),
+    (RUNNER, "        if dupes:", "        if False:", "R4 검사 이름 중복 허용"),
+    (
+        RUNNER,
+        "str(log)))\n                continue",
+        "str(log)))\n                raise",
+        "R4 복사본 실패 시 남은 검사 중단",
+    ),
+    (
+        "src/agentflow/agents/codex.py",
+        'return result.model_copy(update={"model": request.model}) if request.model else result',
+        "return result",
+        "R4 Codex 요청 모델 미기록",
     ),
 ]
 

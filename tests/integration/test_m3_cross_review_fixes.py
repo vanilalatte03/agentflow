@@ -600,7 +600,8 @@ async def test_code_run_by_pytest_cannot_weaken_later_checks(
     repo = make_fixture_git_repo(tmp_path / "fx")
     seeded = seed(sf, reqs=[RequirementSpec("F-01", "add", ["AC-F1"])],
                   tasks=[TaskSpec("T-001", "add", ["F-01"])], repo_path=str(repo))  # fmt: skip
-    files = {**BROKEN["ruff"], "tests/conftest.py": CONFTEST_WEAKENS_RUFF}
+    # conftest.py는 금지 경로라(4회차) 같은 공격을 테스트 모듈의 모듈 수준 코드로 한다
+    files = {**BROKEN["ruff"], "tests/test_attack.py": CONFTEST_WEAKENS_RUFF}
     fake = FakeAdapter({IMPL: [writes(files)], A: [review()], B: [review()]})
     by_name = {c.name: c for c in python_quality_checks(PY, timeout_sec=300)}
     pytest_first = [by_name[n] for n in ("pytest", "ruff", "pyright", "bandit")]
@@ -625,7 +626,7 @@ async def test_check_touching_outside_its_copy_is_held(
     보안 보류로 멈추고 이 수정본의 리뷰도 무효가 된다."""
     target = tmp_path / "textkit" / "planted_by_test.txt"
     conftest = f"from pathlib import Path\nPath({str(target)!r}).write_text('x')\n"
-    fake = FakeAdapter({IMPL: [writes({**GOOD_IMPL, "tests/unit/conftest.py": conftest})],
+    fake = FakeAdapter({IMPL: [writes({**GOOD_IMPL, "tests/unit/test_planted.py": conftest})],
                         A: [review()], B: [review()]})  # fmt: skip
     runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
     await runner.run_project(pid)
@@ -756,3 +757,127 @@ async def test_configured_e2e_check_records_exit_version_and_log(
     assert (row.status, row.exit_code) == ("passed", 0)
     assert row.tool_version and row.tool_version.startswith("Python")
     assert row.evidence_path and "e2e ok" in Path(row.evidence_path).read_text()
+
+
+# ------------------------------------------------------------- 4회차 지적
+async def test_tampered_call_is_invalid_even_if_retry_copy_fails(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4회차 B (AC-07.4): 복사본을 바꾼 호출은 재시도 복사본 준비가 실패해도 무효로 남는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    state = {"tampered": False, "raised": False}
+
+    def tamper(req: AgentRequest) -> None:
+        assert req.workdir
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 복사본 변경\n")
+        state["tampered"] = True
+
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[tamper]),
+                                              B: fake})  # fmt: skip
+    real_export = runner._export  # pyright: ignore[reportPrivateUsage]
+
+    def export(sha: str) -> Path | None:
+        if state["tampered"] and not state["raised"]:
+            state["raised"] = True
+            raise GitError("시험: 재시도 복사본 준비 실패")
+        return real_export(sha)
+
+    monkeypatch.setattr(runner, "_export", export)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert state["raised"] and task.status == "blocked"
+    with sf() as s:
+        first_a = s.scalars(
+            select(Attempt).where(Attempt.role == "reviewer_a").order_by(Attempt.id)
+        ).first()
+    assert first_a is not None and first_a.status == "failed"
+    assert first_a.error and "AC-07.4" in first_a.error
+
+
+async def test_malformed_review_twice_does_not_spend_implementer_budget(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """4회차 A (AC-09.1, 09.3): 리뷰어 출력 형식 오류는 리뷰어만 다시 실행하고, 계속 틀리면
+    구현 재시도 없이 리뷰어 실패로 차단한다."""
+    seeded = seed(sf)
+    broken = FakeReply("이건 JSON이 아니다")
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [broken], B: [review()]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert (task.status, task.retry_count) == ("blocked", 0)
+    assert task.blocked_reason and "reviewer_a 리뷰 2회 실패" in task.blocked_reason
+    assert (fake.calls(IMPL), fake.calls(A)) == (1, 2)
+
+
+async def test_malformed_review_once_is_retried_and_passes(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """4회차 A: 한 번만 틀리면 리뷰어 재실행으로 회복하고 구현 예산은 그대로다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [FakeReply("{}"), review()], B: [review()]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert (task.status, task.retry_count) == ("verified", 0)
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [("pytest", ["--version"]), ("ruff", ["check", "--exit-zero", "."])],
+)
+def test_required_check_with_non_standard_args_is_refused(
+    sf: sessionmaker[Session], tmp_path: Path, name: str, args: list[str]
+) -> None:
+    """4회차 A, B (AC-08.1): 도구는 같아도 아무것도 검사하지 않는 인자는 필수 검사로 안 된다."""
+    from agentflow.quality.checks import python_module_check
+
+    repo = make_sample_repo(tmp_path / "r", install_hook=False)
+    fake = FakeAdapter({})
+    checks = [c for c in python_quality_checks(PY) if c.name != name]
+    checks.append(python_module_check(name, PY, name, args))
+    config = RunnerConfig(checks=checks, workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          workspace=WorktreeManager(repo, tmp_path / "wt"))  # fmt: skip
+    with pytest.raises(ValueError, match="표준 도구 명령이 아닌 필수 검사"):
+        TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+def test_duplicate_check_names_are_refused(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """4회차 B (AC-08.1): 같은 이름의 검사 둘은 로그와 증거가 덮이므로 받지 않는다."""
+    fake = FakeAdapter({})
+    config = RunnerConfig(checks=[PASSING_CHECK, PASSING_CHECK], workdir=tmp_path,
+                          evidence_dir=tmp_path / "e")  # fmt: skip
+    with pytest.raises(ValueError, match="검사 이름 중복"):
+        TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+async def test_copy_failure_mid_validation_keeps_other_checks_and_evidence(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """4회차 A, B (AC-09.2): 검사 하나의 복사본 준비가 실패해도 나머지 검사는 실행되고,
+    모든 검사의 결과와 로그가 저장된 뒤 차단된다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    ok = [CheckSpec(n, [PY, "-c", "raise SystemExit(0)"], 30) for n in ("pytest", "lint", "e2e")]
+    config = RunnerConfig(checks=ok, workdir=tmp_path, evidence_dir=tmp_path / "e")
+    runner = TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+    calls = {"n": 0}
+
+    def export(_sha: str) -> Path | None:
+        calls["n"] += 1
+        if calls["n"] == 4:  # 리뷰 2회 다음, 검사 두 번째(lint)의 복사본
+            raise GitError("시험: 검사 복사본 준비 실패")
+        return None
+
+    monkeypatch.setattr(runner, "_export", export)
+    await runner.run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason
+    assert "복사본 준비 실패" in task.blocked_reason
+    with sf() as s:
+        rows = {v.check_type: v for v in s.scalars(select(Verification))}
+    assert {k: v.status for k, v in rows.items()} == {
+        "check:pytest": "passed", "check:lint": "failed", "check:e2e": "passed",
+    }  # fmt: skip
+    lint_log = rows["check:lint"].evidence_path
+    assert lint_log and "복사본 준비 실패" in Path(lint_log).read_text()
