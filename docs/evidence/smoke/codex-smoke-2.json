@@ -1,0 +1,43 @@
+{
+  "_note": "codex-cli 0.174.0 실제 호출 (ChatGPT 로그인). JSONL 이벤트에서 type, 명령, 사용량만 발췌. thread_id 등 식별자는 제외.",
+  "_case": "--output-schema 엄격 리뷰 스키마, 버그 심은 calc.py 리뷰, --sandbox read-only",
+  "_date_utc": "2026-12-09",
+  "events": [
+    {
+      "type": "thread.started"
+    },
+    {
+      "type": "turn.started"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "agent_message"
+    },
+    {
+      "type": "item.started",
+      "item_type": "command_execution"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "command_execution",
+      "command": "/bin/bash -lc 'nl -ba calc.py'",
+      "exit_code": 0,
+      "output_head": "     1\tdef add(a, b):\n     2\t    return a - b\n"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "agent_message"
+    },
+    {
+      "type": "turn.completed",
+      "usage": {
+        "input_tokens": 33916,
+        "cached_input_tokens": 16768,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 243,
+        "reasoning_output_tokens": 0
+      }
+    }
+  ],
+  "final_message": "{\n  \"role\": \"reviewer_b\",\n  \"task_id\": \"T-1\",\n  \"commit_sha\": \"abc123\",\n  \"verdict\": \"changes_requested\",\n  \"findings\": [\n    {\n      \"severity\": \"high\",\n      \"requirement_id\": null,\n      \"file\": \"calc.py\",\n      \"line\": 2,\n      \"description\": \"`add`가 두 인수의 차를 반환하므로 합을 반환해야 한다는 요구사항을 위반합니다.\",\n      \"evidence\": \"2행의 `return a - b`에 따르면 `add(2, 3)`은 기대값 5 대신 -1을 반환합니다.\",\n      \"suggested_test\": \"`assert add(2, 3) == 5`\",\n      \"violates_acceptance_criteria\": true\n    }\n  ]\n}"
+}

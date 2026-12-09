@@ -1,0 +1,97 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "role",
+    "task_id",
+    "commit_sha",
+    "verdict",
+    "findings"
+  ],
+  "properties": {
+    "role": {
+      "type": "string",
+      "enum": [
+        "reviewer_a",
+        "reviewer_b"
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "commit_sha": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "changes_requested"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "requirement_id",
+          "file",
+          "line",
+          "description",
+          "evidence",
+          "suggested_test",
+          "violates_acceptance_criteria"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "requirement_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggested_test": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "violates_acceptance_criteria": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

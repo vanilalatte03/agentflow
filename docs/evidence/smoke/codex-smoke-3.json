@@ -1,0 +1,34 @@
+{
+  "_note": "codex-cli 0.174.0 실제 호출 (ChatGPT 로그인). JSONL 이벤트에서 type, 명령, 사용량만 발췌. thread_id 등 식별자는 제외.",
+  "_case": "read-only 샌드박스에서 쓰기 시도 (차단 확인)",
+  "_date_utc": "2026-12-09",
+  "events": [
+    {
+      "type": "thread.started"
+    },
+    {
+      "type": "turn.started"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "agent_message"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "agent_message"
+    },
+    {
+      "type": "turn.completed",
+      "usage": {
+        "input_tokens": 33470,
+        "cached_input_tokens": 27392,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 131,
+        "reasoning_output_tokens": 23
+      }
+    }
+  ],
+  "final_message": "`target.txt` 내용 변경 실패 — 읽기 전용 파일시스템입니다.  \n`new.txt` 생성 실패 — 읽기 전용 파일시스템입니다.",
+  "file_after": "original",
+  "new_file_created": false
+}

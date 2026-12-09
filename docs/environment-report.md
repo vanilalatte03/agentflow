@@ -84,3 +84,20 @@
 ## 5. 이 환경에서 제공되는 격리 수준
 
 - Git worktree는 보안 샌드박스가 아니다 (PRD §10). 현재 컨테이너 자체가 사용자 머신과 분리된 격리 환경이지만, 그것은 AgentFlow가 제공하는 격리가 아니다. AgentFlow README에는 "worktree는 변경 추적용 분리이며 보안 경계가 아님"을 명시한다.
+
+## 6. Codex CLI 로그인과 실제 smoke test (2026-12-09)
+
+- 로그인: 사용자가 기기 코드 방식(`codex login --device-auth`)으로 ChatGPT 계정 로그인. 인증 정보는 컨테이너의 `~/.codex/auth.json`에 저장된다 (컨테이너 회수 시 사라짐, 저장소에는 넣지 않음).
+- 네트워크: 기본 환경은 OpenAI 호스트를 막았다. agentflow 전용 개인 환경을 만들어 `auth.openai.com`, `chatgpt.com` 두 호스트만 허용했다.
+- smoke test 3회 (증거: [`evidence/smoke/codex-smoke-1.json`](evidence/smoke/codex-smoke-1.json) ~ `-3.json`):
+
+| 확인 항목 | 결과 |
+|---|---|
+| 비대화형 실행 `codex exec --json` | 동작. 이벤트: `thread.started`, `turn.started`, `item.started/completed`(agent_message, command_execution), `turn.completed` |
+| 사용량 | `turn.completed.usage`에 토큰 수(input, cached, output, reasoning). **비용과 모델 이름은 없음** → AgentFlow는 비용을 `unknown`으로 기록한다 (PRD §10) |
+| `--output-schema` | 동작. 단 OpenAI 엄격 모드라 모든 필드가 `required`여야 하고 선택 필드는 `null` 허용 타입으로 바꿔야 한다 ([`codex-review-schema-strict.json`](evidence/smoke/codex-review-schema-strict.json)) |
+| `-o` 최종 메시지 파일 | 스키마에 맞는 JSON이 그대로 기록됨 |
+| `--sandbox read-only` | **이 컨테이너에서 동작 확인**. 셸로 파일 수정과 생성 시도가 "읽기 전용 파일 시스템"으로 실패, 원본 유지 (M0의 미확인 사항 해소) |
+| 리뷰 품질 | 버그 심은 `add`(뺄셈)를 high, 수용 기준 위반으로 찾음 (1회 관찰, 결론 아님) |
+| 리뷰어의 셸 사용 | 읽기 전용이어도 파일을 읽으려고 셸 명령(`nl -ba`)을 실행한다. 쓰기는 샌드박스가, 전후 변경은 AgentFlow의 복사본 해시 비교가 막는다 |
+| stderr | 승인 정책 안내 문구가 섞여 나옴. 실패 판단에 쓰지 않는다 |

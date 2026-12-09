@@ -1,0 +1,28 @@
+{
+  "_note": "codex-cli 0.174.0 실제 호출 (ChatGPT 로그인). JSONL 이벤트에서 type, 명령, 사용량만 발췌. thread_id 등 식별자는 제외.",
+  "_case": "plain reply (pong)",
+  "_date_utc": "2026-12-09",
+  "events": [
+    {
+      "type": "thread.started"
+    },
+    {
+      "type": "turn.started"
+    },
+    {
+      "type": "item.completed",
+      "item_type": "agent_message"
+    },
+    {
+      "type": "turn.completed",
+      "usage": {
+        "input_tokens": 16593,
+        "cached_input_tokens": 13696,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 5,
+        "reasoning_output_tokens": 0
+      }
+    }
+  ],
+  "final_message": "pong"
+}

@@ -61,7 +61,7 @@ PRD가 기존 인증 환경 활용을 목표로 하므로 CLI 경로가 맞다. 
 
 - Claude Code: 2026-12-08 smoke test 2회 성공 (환경 보고서 §2.1). `--output-format json`과 `--json-schema`가 기대대로 동작했고 `structured_output` 필드를 어댑터의 1차 입력으로 쓴다. 이 필드가 없거나 `is_error: true`이거나 `subtype`이 `success`가 아니면 실행 오류로 처리한다.
 - 비용 필드는 `costBasis: "list"`인 정가 환산값이므로 `estimated_list_cost_usd`로 이름을 바꿔 저장하고 실제 비용으로 표시하지 않는다.
-- Codex: 미검증 (D3, 사용자 로컬 로그인 후 M3).
+- Codex: 2026-12-09 사용자 기기 코드 로그인 후 smoke test 3회 성공 (환경 보고서 §6). 확정한 호출: `codex exec --json --ephemeral --sandbox read-only --skip-git-repo-check -C <복사본> --output-schema <엄격 스키마> -o <파일> -`, 프롬프트는 stdin. 비용과 모델 이름은 출력에 없어 `unknown`으로 기록한다.
 - (M2) `src/agentflow/agents/claude_code.py`로 구현. 초안과 달라진 점: 역할 지시를 `--append-system-prompt`로 분리 (두 리뷰어의 작업 입력을 같게 유지), 구현자 도구에서 Bash 제외 (ADR-0009), 타임아웃 시 프로세스 그룹 전체 종료. 실제 실행 1건에서 구현 1회, 리뷰 2회 모두 `structured_output`을 정상 반환했다 (`docs/evidence/m2/`).
 - 여전히 미확인: 구독 한도 도달 시 출력. 현재는 메시지 패턴으로 BLOCKED를 추정한다.
 
