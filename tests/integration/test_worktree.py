@@ -179,6 +179,7 @@ def make_runner(
         workspace=manager,
         allowed_paths=ALLOWED_PATHS,
         required_checks=["pytest"],  # 이 시험들은 수용 테스트 실행만 본다
+        allow_reduced_checks=True,
     )
     return TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
 

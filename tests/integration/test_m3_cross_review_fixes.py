@@ -49,7 +49,7 @@ def ws_runner(
     config = RunnerConfig(
         checks=checks or [ACCEPTANCE], workdir=tmp_path, evidence_dir=tmp_path / "ev",
         workspace=WorktreeManager(repo, tmp_path / "wt"), allowed_paths=ALLOWED_PATHS,
-        required_checks=["pytest"], **kw,
+        required_checks=["pytest"], allow_reduced_checks=True, **kw,
     )  # fmt: skip
     return TaskRunner(sf, adapters, config), seed_sample(sf, repo), repo
 
@@ -136,11 +136,12 @@ async def test_reviewer_changing_its_copy_root_mode_invalidates_that_review(
     assert rows[0].invalid_reason and "AC-07.4" in rows[0].invalid_reason
 
 
-@pytest.mark.parametrize("target", ["shared_git", "user_repo"])
+@pytest.mark.parametrize("target", ["shared_git", "user_repo", "impl_worktree"])
 async def test_reviewer_touching_shared_git_or_user_repo_is_held(
     sf: sessionmaker[Session], tmp_path: Path, target: str
 ) -> None:
-    """A1: 리뷰어가 복사본 밖(공유 .git, 사용자 저장소)을 바꾸면 보안 보류로 멈춘다."""
+    """A1, 2회차 A, B: 리뷰어가 복사본 밖(공유 .git, 사용자 저장소, 구현 worktree)을 바꾸면
+    보안 보류로 멈추고, 이미 저장한 그 수정본의 리뷰도 무효가 된다 (AC-07.4)."""
     fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
     repo_box: list[Path] = []
 
@@ -149,8 +150,12 @@ async def test_reviewer_touching_shared_git_or_user_repo_is_held(
         if target == "shared_git":
             with (repo / ".git" / "config").open("a") as f:
                 f.write("[core]\n\tfsmonitor = /tmp/evil\n")
-        else:
+        elif target == "user_repo":
             (repo / "planted.txt").write_text("x\n")
+        else:
+            impl_dir = next(r.workdir for r in fake.requests if r.role is IMPL)
+            assert impl_dir
+            (Path(impl_dir) / "textkit" / "planted.py").write_text("x = 1\n")
 
     runner, pid, repo = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[touch]),
                                                  B: fake})  # fmt: skip
@@ -159,6 +164,11 @@ async def test_reviewer_touching_shared_git_or_user_repo_is_held(
     task = only_task(sf)
     assert task.status == "blocked"
     assert task.hold_reason and "리뷰 중" in task.hold_reason
+    with sf() as s:
+        reviews = list(s.scalars(select(Review)))
+        attempts = {a.id: a.status for a in s.scalars(select(Attempt))}
+    assert reviews and not any(r.valid for r in reviews)
+    assert all(attempts[r.attempt_id] == "failed" for r in reviews)
 
 
 async def test_cross_model_recorded_for_same_adapter_with_different_models(
@@ -447,3 +457,124 @@ async def test_integration_failure_feedback_is_persisted(
     await runner.run_project(seeded.project_id)
     task = only_task(sf)
     assert task.last_feedback_json and "통합 실패" in task.last_feedback_json
+
+
+# ------------------------------------------------------------- 2회차 지적
+def test_required_checks_cannot_be_reduced_by_config(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """2회차 B (AC-08.1, 08.3): 작업 공간 실행은 네 도구를 설정으로 빼지 못하고,
+    버전 명령 없는 검사도 받지 않는다."""
+    repo = make_sample_repo(tmp_path / "r", install_hook=False)
+    fake = FakeAdapter({})
+    adapters = {IMPL: fake, A: fake, B: fake}
+
+    def config(**kw: Any) -> RunnerConfig:
+        return RunnerConfig(workdir=tmp_path, evidence_dir=tmp_path / "e",
+                            workspace=WorktreeManager(repo, tmp_path / "wt"), **kw)  # fmt: skip
+
+    with pytest.raises(ValueError, match="필수 검사 누락"):
+        TaskRunner(sf, adapters, config(checks=[ACCEPTANCE], required_checks=[]))
+    no_version = [*python_quality_checks(PY)[:3], CheckSpec("bandit", [PY, "-c", "pass"])]
+    with pytest.raises(ValueError, match="버전 명령 없는 검사"):
+        TaskRunner(sf, adapters, config(checks=no_version))
+    e2e = CheckSpec("e2e", [PY, "-c", "pass"])  # 추가 검사도 버전 증거가 필요하다
+    with pytest.raises(ValueError, match="버전 명령 없는 검사"):
+        TaskRunner(sf, adapters, config(checks=[*python_quality_checks(PY), e2e]))
+    reduced = config(checks=[ACCEPTANCE], required_checks=["pytest"], allow_reduced_checks=True)
+    TaskRunner(sf, adapters, reduced)  # 명시적으로 낮추면 허용하되 기록에 남는다
+    assert reduced.snapshot()["allow_reduced_checks"] is True
+
+
+async def test_review_copies_are_removed_after_use(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """2회차 A: 리뷰와 검사에 쓴 복사본은 지운다 (디스크 누수 방지)."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
+    await runner.run_project(pid)
+    assert only_task(sf).status == "verified"
+    exports = tmp_path / "wt" / "exports"
+    assert not exports.exists() or not any(exports.iterdir())
+
+
+async def test_reviewer_workspace_inputs_are_identical_snapshots(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """2회차 B (AC-07.2): 같은 회차 두 리뷰어의 작업 공간 입력은 같은 스냅샷 내용이고,
+    리뷰 결과나 로그 같은 다른 파일이 들어 있지 않다."""
+    seen: dict[AgentRole, str] = {}
+    files: dict[AgentRole, set[str]] = {}
+
+    def record(role: AgentRole) -> Any:
+        def hook(req: AgentRequest) -> None:
+            assert req.workdir
+            root = Path(req.workdir)
+            seen[role] = tree_hash(root)
+            files[role] = {str(q.relative_to(root)) for q in root.rglob("*") if q.is_file()}
+
+        return hook
+
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    runner, pid, repo = ws_runner(sf, tmp_path, {
+        IMPL: fake, A: Tagged(fake, before=[record(A)]), B: Tagged(fake, before=[record(B)]),
+    })  # fmt: skip
+    await runner.run_project(pid)
+    assert seen[A] == seen[B]
+    tracked = set(subprocess.run(  # noqa: S603
+        ["git", "ls-tree", "-r", "--name-only", only_task(sf).verified_sha or ""],  # noqa: S607
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.split())  # fmt: skip
+    assert files[A] == files[B] == tracked
+
+
+async def test_feedback_reaches_implementer_as_structured_fields(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """2회차 B (AC-09.1): 피드백이 문자열이 아니라 필드 그대로 구현 입력에 들어간다."""
+    seeded = seed(sf)
+    finding = {**HIGH_FINDING, "file": "textkit/slug.py", "line": 3,
+               "suggested_test": "앞뒤 하이픈", "violates_acceptance_criteria": True}  # fmt: skip
+    fake = FakeAdapter(
+        {
+            IMPL: [implementer_ok()],
+            A: [review()],
+            B: [review("changes_requested", [finding]), review()],
+        }
+    )
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    second = json.loads([r.prompt for r in fake.requests if r.role is IMPL][1])
+    (item,) = second["review_feedback"]
+    for key, value in finding.items():
+        assert item[key] == value, key
+
+
+async def test_default_retry_limit_is_three(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """2회차 B (AC-09.3): 기본 한도 3을 설정 없이 시험한다."""
+    seeded = seed(sf)
+    fake = FakeAdapter(
+        {IMPL: [implementer_ok()], A: [review()], B: [review("changes_requested", [HIGH_FINDING])]}
+    )
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    assert config.max_fix_retries == 3
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert (task.status, task.retry_count) == ("blocked", 3)
+    assert task.blocked_reason and "3회" in task.blocked_reason
+    assert fake.calls(IMPL) == 4  # 첫 시도 + 재시도 3회
+
+
+async def test_reviewer_error_twice_does_not_spend_implementer_budget(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """2회차 A: 리뷰어가 재실행 후에도 실패하면 구현 재시도 없이 그 사유로 차단한다."""
+    seeded = seed(sf)
+    crash = FakeReply(None, status=AgentResultStatus.ERROR, exit_code=1, error="리뷰어 장애")
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [crash]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert (task.status, task.retry_count) == ("blocked", 0)
+    assert task.blocked_reason and "리뷰어 장애" in task.blocked_reason
+    assert (fake.calls(IMPL), fake.calls(B)) == (1, 2)

@@ -1,0 +1,13 @@
+# AC-08.2 도구별 단독 실패 fixture 실행 기록 (실제 pytest, ruff, pyright, bandit)
+# 명령: uv run pytest -v -k 'single_tool_fixture or each_tool_fails_only' tests/integration
+# 커밋 기준: f2c4e52 + 2회차 수정(작업 트리)
+# PASSED는 "해당 도구만 failed, 나머지 passed, 작업 미검증"이라는 기대가 맞았다는 뜻이다 (게이트가 실패함).
+tests/integration/test_m3_cross_review_fixes.py::test_runner_gate_fails_on_each_single_tool_fixture[pytest] PASSED [ 12%]
+tests/integration/test_m3_cross_review_fixes.py::test_runner_gate_fails_on_each_single_tool_fixture[ruff] PASSED [ 25%]
+tests/integration/test_m3_cross_review_fixes.py::test_runner_gate_fails_on_each_single_tool_fixture[pyright] PASSED [ 37%]
+tests/integration/test_m3_cross_review_fixes.py::test_runner_gate_fails_on_each_single_tool_fixture[bandit] PASSED [ 50%]
+tests/integration/test_quality_gate_fixtures.py::test_each_tool_fails_only_on_its_own_fixture[pytest] PASSED [ 62%]
+tests/integration/test_quality_gate_fixtures.py::test_each_tool_fails_only_on_its_own_fixture[ruff] PASSED [ 75%]
+tests/integration/test_quality_gate_fixtures.py::test_each_tool_fails_only_on_its_own_fixture[pyright] PASSED [ 87%]
+tests/integration/test_quality_gate_fixtures.py::test_each_tool_fails_only_on_its_own_fixture[bandit] PASSED [100%]
+================ 8 passed, 228 deselected, 1 warning in 12.60s =================

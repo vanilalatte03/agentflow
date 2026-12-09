@@ -254,7 +254,11 @@ async def test_reviewer_writing_to_snapshot_copy_invalidates_review(
 async def test_reviewer_tampering_twice_requests_changes(
     sf: sessionmaker[Session], tmp_path: Path, repo: Path, manager: WorktreeManager
 ) -> None:
-    """같은 리뷰어가 다시 실행해도 복사본을 바꾸면 그 리뷰는 무효이고 통과하지 않는다."""
+    """같은 리뷰어가 다시 실행해도 복사본을 바꾸면 그 리뷰는 무효이고 통과하지 않는다.
+
+    M3 교차 리뷰 2회차 A로 결과가 바뀌었다: 리뷰어의 잘못을 구현 결함으로 돌려 구현 재시도
+    예산을 쓰던 것을, 리뷰어 환경 실패로 차단하도록 했다 (통과하지 않는다는 핵심은 같다).
+    """
     pid = seed_sample(sf, repo)
 
     def tampering_review(req: AgentRequest) -> FakeReply:
@@ -266,13 +270,11 @@ async def test_reviewer_tampering_twice_requests_changes(
                                                         review()], B: [review()]})  # fmt: skip
     await make_runner(sf, tmp_path, manager, fake).run_project(pid)
     with sf() as s:
-        reasons = [
-            json.loads(e.payload_json).get("reasons")
-            for e in s.scalars(select(Event).where(Event.event_type == "task_changes_requested"))
-        ]
         task = s.scalars(select(Task)).one()
-    assert reasons and "복사본 변경 감지" in reasons[0][0]
-    assert task.retry_count == 1
+        valid = [r.valid for r in s.scalars(select(Review).where(Review.role == "reviewer_a"))]
+    assert task.status == "blocked" and task.retry_count == 0
+    assert task.blocked_reason and "복사본 변경 감지" in task.blocked_reason
+    assert valid == [False, False]
 
 
 async def test_user_repo_change_during_implementation_blocks(

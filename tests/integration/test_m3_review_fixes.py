@@ -7,6 +7,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -40,7 +41,7 @@ def ws_runner(
     config = RunnerConfig(
         checks=[ACCEPTANCE], workdir=tmp_path, evidence_dir=tmp_path / "ev",
         workspace=WorktreeManager(repo, tmp_path / "wt"), allowed_paths=ALLOWED_PATHS,
-        required_checks=["pytest"], **kw,  # type: ignore[arg-type]
+        required_checks=["pytest"], allow_reduced_checks=True, **kw,  # type: ignore[arg-type]
     )  # fmt: skip
     return TaskRunner(sf, adapters, config), seed_sample(sf, repo)  # type: ignore[arg-type]
 
@@ -98,18 +99,28 @@ class SlowReviewer:
         raise AssertionError("unreachable")
 
 
-async def test_reviewer_exception_cancels_the_other_reviewer(
+async def test_reviewer_adapter_exception_blocks_without_crashing(
     sf: sessionmaker[Session], tmp_path: Path
 ) -> None:
+    """어댑터 예외는 실행을 죽이지 않고 실행 오류가 된다. 재시도 후에도 실패하면 구현 예산을
+    쓰지 않고 리뷰어 환경 실패로 차단한다 (M3 교차 리뷰 2회차 A, B).
+
+    이전 기대(예외가 실행 밖으로 전파되어 다른 리뷰어 취소)는 2회차 지적으로 바뀌었다.
+    TaskGroup 취소 경로는 test_cancelled_reviewer_attempt_is_not_left_running이 시험한다.
+    """
     seeded = seed(sf)
-    impl = FakeAdapter({IMPL: [implementer_ok()]})
+    impl = FakeAdapter({IMPL: [implementer_ok()], B: [review()]})
     config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
-    runner = TaskRunner(sf, {IMPL: impl, A: RaisingAdapter(), B: SlowReviewer()}, config)  # type: ignore[dict-item]
-    started = time.monotonic()
-    with pytest.raises(ExceptionGroup):
-        await runner.run_project(seeded.project_id)
-    assert SlowReviewer.cancelled
-    assert time.monotonic() - started < 10
+    runner = TaskRunner(sf, {IMPL: impl, A: RaisingAdapter(), B: impl}, config)  # type: ignore[dict-item]
+    await runner.run_project(seeded.project_id)
+    with sf() as s:
+        task = s.get_one(Task, seeded.task_ids["T-001"])
+        checks = list(s.scalars(select(Verification)))
+    assert (task.status, task.retry_count) == ("blocked", 0)
+    assert task.blocked_reason and "리뷰 2회 실패" in task.blocked_reason
+    assert "PermissionError" in task.blocked_reason
+    assert checks, "차단 전에도 이 수정본의 검사는 실행한다 (AC-09.2)"
+    assert impl.calls(IMPL) == 1
 
 
 # ------------------------------------------------------------- AF-08
@@ -183,22 +194,25 @@ async def test_feedback_survives_runner_restart(sf: sessionmaker[Session], tmp_p
     class Crash(Exception):
         pass
 
-    calls: list[int] = []
-
-    def crash_on_second(req: AgentRequest) -> FakeReply:
-        calls.append(1)
-        if len(calls) == 2:
-            raise Crash("실행 루프가 죽는 상황")
-        return implementer_ok()(req)
-
-    first = FakeAdapter({IMPL: [crash_on_second],
+    first = FakeAdapter({IMPL: [implementer_ok()],
                          A: [review()], B: [review("changes_requested", [finding])]})  # fmt: skip
     config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e",
                           run_lease_sec=0.5)  # fmt: skip
+    runner = TaskRunner(sf, {IMPL: first, A: first, B: first}, config)
+    real_prompt = runner._implementer_prompt  # pyright: ignore[reportPrivateUsage]
+    calls: list[int] = []
+
+    def crash_on_second(*args: Any) -> str:
+        # 두 번째 구현 직전에 실행 루프가 죽는 상황. 어댑터 예외는 이제 실행 오류로
+        # 바뀌므로(2회차 지적) 루프 자체의 예외로 흉내 낸다.
+        calls.append(1)
+        if len(calls) == 2:
+            raise Crash("실행 루프가 죽는 상황")
+        return real_prompt(*args)
+
+    runner._implementer_prompt = crash_on_second  # type: ignore[method-assign]
     with pytest.raises(Crash):
-        await TaskRunner(sf, {IMPL: first, A: first, B: first}, config).run_project(
-            seeded.project_id
-        )
+        await runner.run_project(seeded.project_id)
     with sf() as s:
         saved = s.get_one(Task, tid).last_feedback_json
     assert saved is not None and "앞뒤 하이픈" in saved

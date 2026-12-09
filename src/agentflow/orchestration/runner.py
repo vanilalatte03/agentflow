@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shutil
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -97,6 +98,10 @@ class MarkerOnlyIntegrator:
         return True
 
 
+REQUIRED_CHECKS = ("pytest", "ruff", "pyright", "bandit")
+"""작업 공간 실행의 필수 검사 하한 (AC-08.1, PRD §3.1)."""
+
+
 @dataclass
 class RunnerConfig:
     checks: list[CheckSpec]
@@ -117,10 +122,11 @@ class RunnerConfig:
     allowed_paths: list[str] = field(default_factory=lambda: list[str]())
     """구현 에이전트가 바꿀 수 있는 경로 (glob). 밖을 바꾸면 그 스냅샷은 실패한다 (AC-06.3).
     기본값은 빈 목록(아무것도 허용 안 함). 명시해야만 열린다 (fail-closed, v2 리뷰 4회차)."""
-    required_checks: list[str] = field(
-        default_factory=lambda: ["pytest", "ruff", "pyright", "bandit"]
-    )
-    """작업 공간을 쓰는 실제 실행에서 반드시 있어야 하는 검사 이름 (AC-08.1)."""
+    required_checks: list[str] = field(default_factory=lambda: list(REQUIRED_CHECKS))
+    """작업 공간을 쓰는 실행에서 반드시 있어야 하는 검사 이름 (AC-08.1). E2E 등을 더할 수 있다.
+    REQUIRED_CHECKS보다 줄이려면 allow_reduced_checks가 필요하다 (M3 교차 리뷰 2회차 B)."""
+    allow_reduced_checks: bool = False
+    """필수 검사 하한(네 도구)과 버전 명령 의무를 끈다. 시험 전용. 실행 설정 기록에 남는다."""
     allow_unisolated: bool = False
     """작업 공간 없이 실제(non-fake) 어댑터를 쓰는 것을 허용할지. 테스트 스텁 전용."""
 
@@ -131,6 +137,9 @@ class RunnerConfig:
             "agent_timeout_sec": self.agent_timeout_sec,
             "workspace": str(self.workspace.root) if self.workspace else None,
             "allowed_paths": self.allowed_paths,
+            "required_checks": self.required_checks,
+            "allow_reduced_checks": self.allow_reduced_checks,
+            "check_versions": {c.name: c.version_argv for c in self.checks},
         }
 
 
@@ -167,10 +176,17 @@ class TaskRunner:
             raise ValueError(f"실제 어댑터 {real}는 작업 공간(workspace) 없이 실행할 수 없음")
         if config.workspace is not None:
             names = {c.name for c in config.checks}
-            missing = sorted(set(config.required_checks) - names)
+            required = set(config.required_checks)
+            if not config.allow_reduced_checks:
+                required |= set(REQUIRED_CHECKS)  # 설정으로 하한을 낮추지 못한다
+            missing = sorted(required - names)
             if missing:
                 # 필수 검사가 빠진 설정으로 게이트를 통과시키지 않는다 (AC-08.1, 08.3)
                 raise ValueError(f"필수 검사 누락: {missing}")
+            no_version = sorted(c.name for c in config.checks if not c.version_argv)
+            if no_version and not config.allow_reduced_checks:
+                # 버전 증거 없이 통과하는 검사를 받지 않는다 (AC-08.1)
+                raise ValueError(f"버전 명령 없는 검사: {no_version}")
         self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
 
     # ------------------------------------------------------------------ run
@@ -323,6 +339,8 @@ class TaskRunner:
                 review_failure = review_failure or f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
             if review_failure is None and (tamper := guard()) is not None:
                 review_failure, hold = f"리뷰 중 {tamper} (보안)", True
+                # 이미 저장한 이 수정본의 리뷰도 무효다 (AC-07.4, 2회차 B)
+                self._invalidate_reviews(ctx.task_id, sha, review_failure)
             if review_failure is not None:
                 # 변조가 의심되면 git을 더 부르지 않고 멈춘다 (K10과 같은 원칙)
                 return self._block(run_id, task_id, review_failure, hold=hold)
@@ -332,10 +350,14 @@ class TaskRunner:
             # 리뷰 결과와 관계없이 모든 수정본에 자동 검증 전체를 실행한다 (AC-09.2).
             # 리뷰에서 결함이 나와도 검사 결과를 함께 피드백으로 준다.
             try:
-                check_dir = self._export(sha)
+                check_dir = await asyncio.to_thread(self._export, sha)
             except GitError as exc:
                 return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
-            gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
+            try:
+                gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
+            finally:
+                if check_dir is not None:  # 다 쓴 복사본은 지운다 (2회차 A)
+                    await asyncio.to_thread(shutil.rmtree, check_dir, True)
             if env_error is not None:
                 # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
                 return self._block(run_id, task_id, env_error)
@@ -387,15 +409,30 @@ class TaskRunner:
         """지금 상태를 기준으로 잡고, 호출하면 그 뒤 변경 사유를 돌려주는 함수를 만든다."""
         git_before = self._integrity(wt)
         user_before = self._user_repo_state()
+        wt_before = tree_hash(wt.path) if wt is not None else None
 
         def check() -> str | None:
             if git_before is not None and self._integrity(wt) != git_before:
                 return "공유 .git 변경 감지"
             if user_before is not None and self._user_repo_state() != user_before:
                 return "사용자 저장소 변경 감지"
+            # 리뷰어가 구현 worktree에 쓰면 다음 스냅샷에 섞인다 (2회차 A)
+            if wt is not None and tree_hash(wt.path) != wt_before:
+                return "구현 worktree 변경 감지"
             return None
 
         return check
+
+    def _invalidate_reviews(self, task_id: int, sha: str, reason: str) -> None:
+        with self._sf.begin() as s:
+            rows = s.scalars(
+                select(Review).where(
+                    Review.task_id == task_id, Review.expected_sha == sha, Review.valid.is_(True)
+                )
+            ).all()
+            for r in rows:
+                r.valid, r.invalid_reason = False, reason
+                _mark_attempt_invalid(s, r.attempt_id, reason)
 
     def _integrity(self, wt: Worktree | None) -> str | None:
         if self._config.workspace is None or wt is None:
@@ -676,6 +713,16 @@ class TaskRunner:
                 adapter=adapter.name,
                 is_fake=False,
             )
+        except Exception as exc:
+            # 어댑터의 예상 못 한 예외(실행 권한 오류 등)가 실행 전체를 죽이지 않게
+            # 실행 오류 결과로 바꾼다. 리뷰어라면 재시도와 환경 오류 경로를 탄다 (2회차 A, B).
+            result = AgentResult(
+                status=AgentResultStatus.ERROR,
+                raw_output=None,
+                error=bounded(redact(f"어댑터 예외: {type(exc).__name__}: {exc}"), 2000),
+                adapter=adapter.name,
+                is_fake=bool(getattr(adapter, "is_fake_adapter", False)),
+            )
         # 3) 결과 기록 (별도 트랜잭션)
         with self._sf.begin() as s:
             a = s.get_one(Attempt, attempt_id)
@@ -719,8 +766,8 @@ class TaskRunner:
 
         - 리뷰어마다 따로 푼 복사본을 쓰고 전후 해시를 비교한다. 바뀌었으면 그 리뷰만 무효다
           (AC-07.4). 두 리뷰어가 같은 복사본을 동시에 쓰지 않는다 (M3 리뷰 지적).
-        - 리뷰어의 실행 오류나 복사본 변경은 리뷰어만 한 번 다시 실행한다. 구현 에이전트의
-          재시도 예산을 쓰지 않는다 (M3 리뷰 지적).
+        - 리뷰어의 실행 오류나 복사본 변경은 리뷰어만 한 번 다시 실행한다. 다시 실패하면
+          환경 오류로 멈춘다. 어느 쪽이든 구현 에이전트의 재시도 예산을 쓰지 않는다.
         - TaskGroup: 한 리뷰어가 예외로 끝나면 다른 리뷰어도 정리된다.
         (판정, 환경 오류 사유, Fake 리뷰 포함 여부)를 돌려준다.
         """
@@ -735,15 +782,21 @@ class TaskRunner:
                 if round_no == 2 and (reason := guard()) is not None:
                     # 다시 내보내기 전에(git 호출 전에) 공유 .git과 사용자 저장소를 본다 (A1)
                     raise WorkspaceTamperedError(reason)
-                copy_dir = self._export(sha)
-                before = tree_hash(copy_dir) if copy_dir else None
+                # git과 전체 해시는 동기 작업이라 스레드에서 돌린다. 다른 리뷰어의 파이프
+                # 읽기와 하트비트를 막지 않기 위함이다 (2회차 A).
+                copy_dir = await asyncio.to_thread(self._export, sha)
+                before = await asyncio.to_thread(tree_hash, copy_dir) if copy_dir else None
                 result, attempt_id = await self._call_agent(
                     run_id, ctx, role, prompt, workdir=str(copy_dir) if copy_dir else None
                 )
                 try:
-                    changed = copy_dir is not None and tree_hash(copy_dir) != before
+                    changed = copy_dir is not None and (
+                        await asyncio.to_thread(tree_hash, copy_dir) != before
+                    )
                 except Exception:
                     changed = True
+                if copy_dir is not None:  # 다 쓴 복사본은 지운다 (2회차 A)
+                    await asyncio.to_thread(shutil.rmtree, copy_dir, True)
                 tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None
                 retryable = result.status is AgentResultStatus.ERROR or tampered is not None
                 if round_no == 1 and retryable:
@@ -764,6 +817,12 @@ class TaskRunner:
                 final = (role, result, attempt_id, tampered) in outcomes
                 if final and result.status is AgentResultStatus.BLOCKED:
                     env_error = f"{role.value} 차단: {result.error}"
+                elif final and (result.status is AgentResultStatus.ERROR or tampered):
+                    # 다시 실행해도 리뷰를 얻지 못했다. 구현의 결함이 아니므로 구현 재시도
+                    # 예산을 쓰지 않고 리뷰어 환경 실패로 멈춘다 (2회차 A)
+                    env_error = env_error or (
+                        f"{role.value} 리뷰 2회 실패: {tampered or result.error}"
+                    )
                 review = self._parse(result, ReviewOutput)
                 item: ReviewOutput | InvalidReview
                 if tampered is not None:

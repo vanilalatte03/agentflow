@@ -111,7 +111,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                check_dir = self._export(sha)\n",
+        "                check_dir = await asyncio.to_thread(self._export, sha)\n",
         "                check_dir = wt.path if wt else None\n",
         "작업 worktree에서 검사",
     ),
@@ -413,6 +413,49 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                self._save_feedback(task_id, feedback)  # 다른 실패 경로와 같이 저장 (A8)",
         "                pass",
         "A8 통합 실패 피드백 미저장",
+    ),
+    # M3 교차 모델 리뷰 2회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round2)
+    (
+        RUNNER,
+        "                self._invalidate_reviews(ctx.task_id, sha, review_failure)",
+        "                pass",
+        "R2 변조 후 리뷰 유효 유지",
+    ),
+    (
+        RUNNER,
+        "            if wt is not None and tree_hash(wt.path) != wt_before:",
+        "            if False:",
+        "R2 구현 worktree 변경 무시",
+    ),
+    (
+        RUNNER,
+        "                required |= set(REQUIRED_CHECKS)",
+        "                pass",
+        "R2 필수 검사 하한 제거",
+    ),
+    (
+        RUNNER,
+        "            if no_version and not config.allow_reduced_checks:",
+        "            if False:",
+        "R2 버전 명령 없는 검사 허용",
+    ),
+    (
+        RUNNER,
+        "        except Exception as exc:\n            # 어댑터의",
+        "        except ZeroDivisionError as exc:\n            # 어댑터의",
+        "R2 어댑터 예외 전파",
+    ),
+    (
+        RUNNER,
+        "                elif final and (result.status is AgentResultStatus.ERROR or tampered):",
+        "                elif False:",
+        "R2 리뷰어 2회 실패를 구현 결함으로",
+    ),
+    (
+        RUNNER,
+        "                    await asyncio.to_thread(shutil.rmtree, copy_dir, True)",
+        "                    pass",
+        "R2 리뷰 복사본 방치",
     ),
 ]
 

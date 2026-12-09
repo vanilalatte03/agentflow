@@ -1,0 +1,105 @@
+{
+  "_meta": {
+    "commit_sha": "f2c4e527dc56785ba4f7ead79e923c7a1fb91b4e",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 487153,
+      "cached_input_tokens": 426240,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3575,
+      "reasoning_output_tokens": 404
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 87474,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "f2c4e527dc56785ba4f7ead79e923c7a1fb91b4e",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 324,
+        "description": "AC-07.4 위반. 리뷰 중 공유 Git 상태나 사용자 저장소 변경을 감지해 작업을 차단해도, 이미 저장한 리뷰는 유효한 상태로 남는다.",
+        "evidence": "runner.py:762–798에서 리뷰를 저장한 뒤, 324–328에서 공유 상태 변경을 확인하고 작업을 차단한다. 이 경로에서는 Review.valid나 Attempt.status를 갱신하지 않는다. tests/integration/test_m3_cross_review_fixes.py:140의 회귀 테스트는 작업 차단과 보류 사유만 확인한다.",
+        "suggested_test": "기존 공유 Git 및 사용자 저장소 변경 테스트에서 유효한 리뷰 응답을 반환하게 한 뒤, 영향받은 SHA의 리뷰와 시도가 무효로 기록되고 변경 감지 사유가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 168,
+        "description": "AC-08.1 및 AC-08.3 위반. 작업 공간을 사용하는 실행에서도 필수 도구 실행과 버전 증거를 설정으로 생략한 채 게이트를 통과할 수 있다.",
+        "evidence": "runner.py:120의 required_checks는 호출자가 빈 목록으로 지정할 수 있고, 168–173의 검사는 이름 집합만 비교한다. 네 필수 이름이 모두 있어도 CheckSpec에 version_argv가 빠지면 checks.py:193–200은 성공을 유지하며, runner.py:857은 빈 버전을 저장한다. 필수 도구가 설치되지 않은 환경에서도 필수 목록을 비우고 통과하는 검사만 지정하면 미설치 확인이 실행되지 않는다. 추가 E2E 검사에도 같은 버전 증거 누락이 허용된다.",
+        "suggested_test": "작업 공간을 사용하는 실행에서 빈 필수 목록, 버전 명령이 없는 필수 검사, 버전 명령이 없는 E2E 검사를 각각 구성한다. 필수 도구 미설치 환경을 포함해 구성 오류나 게이트 실패로 끝나는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 757,
+        "description": "AC-09.2 위반. 수정본 리뷰 중 한 어댑터에서 처리되지 않은 실행 오류가 발생하면 다른 리뷰가 취소될 수 있고 자동 검증 전체가 생략된다.",
+        "evidence": "claude_code.py:123–135는 실행 파일 부재만 처리하므로 실행 권한 오류는 전파된다. runner.py:660–678도 이 예외를 리뷰 실패 결과로 변환하지 않는다. 757–759의 TaskGroup에서 예외가 전파되면 319–338의 자동 검증 호출에 도달하지 못한다. tests/integration/test_m3_cross_review_fixes.py:387은 어댑터가 BLOCKED 결과를 정상 반환하는 경우를 확인한다.",
+        "suggested_test": "첫 회차의 수정 요청으로 새 SHA를 만든 뒤, 한 리뷰 어댑터에서 실행 권한 오류를 발생시킨다. 새 SHA의 실패한 리뷰 시도, 상대 리뷰 결과, 설정된 검사 전체의 결과가 기록되고 작업이 검증 완료되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 341,
+        "description": "AC-08.2의 도구별 실패 fixture는 코드에 있으나, 네 매개변수 사례의 실행 결과를 보여 주는 제출 로그를 확인하지 못했다.",
+        "evidence": "341–368은 실제 TaskRunner에서 pytest, Ruff, Pyright, Bandit을 각각 단독 실패시키고 다른 세 도구의 통과를 확인한다. 제출된 M3 실제 실행 요약은 수정 루프의 검사 결과를 담고 있다. 이번 검토에서 통합 테스트용 임시 파일 쓰기 권한 요청이 거부되어 fixture를 재실행하지 못했다.",
+        "suggested_test": "네 fixture 사례의 테스트 ID, 각 도구 상태, 게이트 판정이 드러나는 pytest 실행 로그를 M3 검증 증거에 포함한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "tests/e2e/test_vertical_slice.py",
+        "line": 167,
+        "description": "AC-09.1의 구현은 구조화된 피드백을 전달하지만, 테스트는 설명 문자열만 검사하므로 필드가 유실되거나 텍스트로 평탄화돼도 통과할 수 있다.",
+        "evidence": "runner.py:951–965는 Finding을 review_feedback 배열로 직렬화한다. 테스트는 두 번째 구현 프롬프트에 결함 설명이 들어 있는지만 확인한다.",
+        "suggested_test": "두 번째 구현 프롬프트를 JSON으로 파싱해 review_feedback 배열에서 심각도, 요구사항 ID, 위치, 근거, 수용 기준 위반 플래그가 보존되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "tests/e2e/test_vertical_slice.py",
+        "line": 198,
+        "description": "AC-09.3의 차단 동작과 사유는 테스트하지만 기본 한도 3을 직접 검증하지 않는다.",
+        "evidence": "runner.py:105는 기본값을 3으로 지정하고 569–575는 한도 도달 시 사유와 상태를 기록한다. 테스트는 max_fix_retries=3을 명시하므로 제품 기본값이 바뀌어도 통과한다.",
+        "suggested_test": "RunnerConfig에 재시도 한도를 전달하지 않고 최초 시도 1회와 수정 3회 뒤 blocked 상태 및 사유가 기록되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 213,
+        "description": "AC-07.1, AC-07.2, AC-07.3, AC-07.5에서 구현 결함은 확인되지 않았다. 다만 독립성 테스트는 실행 작업 공간 없이 프롬프트만 비교한다.",
+        "evidence": "runner.py:727–742는 동일 SHA 프롬프트로 두 역할을 호출하고, 767–798은 스키마와 역할·작업·SHA를 검증해 개별 저장한다. 스키마 및 리뷰 판정 단위 테스트 24건이 통과했다. docs/evidence/m3/real-run-20261209T081245Z/summary.json:226–293에는 교차 모델 플래그와 실제 Claude·Codex 호출 기록이 있다. 현재 독립성 테스트는 프롬프트별 표식 부재를 검사하고, 동일 회차의 작업 공간 입력은 검사하지 않는다.",
+        "suggested_test": "Git 작업 공간을 사용하는 독립성 테스트에서 각 역할의 프롬프트와 복사본 파일을 함께 검사하고, 같은 SHA의 별도 유효 리뷰 레코드 두 건이 저장되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

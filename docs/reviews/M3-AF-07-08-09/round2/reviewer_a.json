@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "f2c4e527dc56785ba4f7ead79e923c7a1fb91b4e",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 14,
+    "duration_ms": 88093,
+    "estimated_list_cost_usd": 0.7388378,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "f2c4e527dc56785ba4f7ead79e923c7a1fb91b4e",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 749,
+        "description": "A reviewer that fails twice still uses up the implementer's retry budget, and the blocked reason ends up wrong. The docstring at runner.py:722-723 says reviewer failures do not use the implementer's retry budget, but that only holds for round 1. If the round-2 result is also ERROR/timeout, or the copy is tampered again, `one()` returns it as final. It is then parsed as InvalidReview (line 770/772), and evaluate_reviews turns it into a HIGH finding: 'reviewer_x 리뷰를 받지 못함' (gate.py:70-75). From there the run goes CHANGES_REQUESTED → RETRY_WAIT → retry_count++ (runner.py:345-355, 574). When a reviewer CLI keeps failing (outage, repeated timeouts), the implementer is called again each round with a defect that is not its own. After 3 rounds the task is BLOCKED with blocked_reason '수정 재시도 한도(3회) 초과' (line 570). The real cause, a reviewer environment failure, is not reflected in the reason. AC-09.3 itself (block plus a recorded reason) is still met, but the reason is misleading and it costs extra implementer calls.",
+        "evidence": "runner.py:748-752: on round_no==2 the loop breaks even when retryable, and the ERROR result becomes final. runner.py:769-776: the final InvalidReview goes into parsed. gate.py:68-76: InvalidReview → HIGH feedback.",
+        "suggested_test": "Use a FakeAdapter whose reviewer_a always returns ERROR, with max_fix_retries=3. Check that the implementer is not called again and that the task goes to BLOCKED via an environment-error path such as _block, with a reason that names the reviewer failure.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 319,
+        "description": "Exceptions from an adapter or the filesystem, other than GitError, are not handled during review. run_task only catches `except* WorkspaceTamperedError` and `except* GitError` (lines 320-323). Other exceptions raised inside `one()` escape the TaskGroup as an ExceptionGroup and abort run_project entirely. Examples: ClaudeCodeAdapter.run catches only FileNotFoundError from create_subprocess_exec (claude_code.py:132), so PermissionError or NotADirectoryError escape; so would DB errors, or a decode error in os.readlink(p).encode() inside tree_hash. The task is left in REVIEWING and the Run stays 'running' until its heartbeat expires and orphan recovery runs. The same applies to the implementer call (line 272). I have not reproduced this; the conclusion is from reading the code.",
+        "evidence": "claude_code.py:123-135 handles only FileNotFoundError. runner.py:318-323 handles only GitError-family exceptions in except*.",
+        "suggested_test": "Inject a fake reviewer whose run() raises PermissionError. Check that the task does not stay in REVIEWING and goes to BLOCKED or RETRY_WAIT with a reason, and that the attempt is recorded as failed.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 391,
+        "description": "AC-07.4 change detection covers only the reviewer's own copy (tree_hash), the shared .git, and the user repo. It does not check the implementer worktree (wt.path) or other directories under the same workspace root (the other reviewer's copy under exports/). If a reviewer writes into the implementer worktree, nothing flags it, and the change is folded into the next snapshot through `git add -A` (repo.py:333). In practice Codex `--sandbox read-only` and Claude's Read/Glob/Grep plus plan mode reduce the risk, but the orchestrator does not enforce this itself. Write access to the other reviewer's copy can also invalidate that review (interference between reviewers).",
+        "evidence": "runner.py:386-398 _tamper_guard: integrity_fingerprint (common_dir, pointer, meta) and user_repo_state only. repo.py:349: every copy is created under the same root/exports.",
+        "suggested_test": "Use a fake reviewer that writes a file into the implementer worktree path and into the other reviewer's copy. Check that the review is invalidated or held.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/claude_code.py",
+        "line": 265,
+        "description": "Independence is only guaranteed at the prompt (input) level. Each reviewer's full stdout, including its review result, is kept as a file in the shared log_dir. When reviewer A runs its retry (round 2), reviewer B's round-1 log may already be written. The Claude reviewer has the Read/Glob/Grep tools, so it could read that log. I have not confirmed whether Claude Code in -p plan mode can read files outside cwd. The AC-07.2 wording (input content check) is met, but filesystem-level isolation of results is missing. Old export directories are also never deleted (repo.py:349), which leaks disk space.",
+        "evidence": "claude_code.py:146, 260-265: log written to log_dir/run{run_id}-{task}-{role}-{stamp}.log. runner.py:734-751: round-2 retry runs after the other reviewer may already have finished.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 738,
+        "description": "Inside the review coroutine, `_export` (synchronous git subprocesses with timeouts of 120 to 300s) and `tree_hash` (reads the whole tree) run directly on the event loop. While one reviewer exports or hashes, the other reviewer's pipe reads and the heartbeat task stop. On a large repo this can delay the heartbeat and other timers. asyncio.to_thread is recommended.",
+        "evidence": "runner.py:738-746: synchronous calls; repo.py:98-109 and 409-450 are synchronous.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 168,
+        "description": "The required-check validation (AC-08.1/08.3) only runs when workspace is set, and it only compares names. Without a workspace, a configuration missing some checks passes, and a CheckSpec named 'pytest' that runs some other command also counts as satisfying the requirement. This is configuration trust, so impact is limited.",
+        "evidence": "runner.py:168-173",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
