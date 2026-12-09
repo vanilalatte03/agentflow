@@ -1,0 +1,101 @@
+diff --git a/tests/unit/test_slug.py b/tests/unit/test_slug.py
+new file mode 100644
+index 0000000..5e3946c
+--- /dev/null
++++ b/tests/unit/test_slug.py
+@@ -0,0 +1,64 @@
++"""S-01 slugify 단위 테스트 (AC-S01.6)."""
++
++import pytest
++
++from textkit.slug import slugify
++
++
++def test_uppercase_to_lowercase() -> None:
++    """AC-S01.1 영문 대문자는 소문자로 바꾼다."""
++    assert slugify("ABCxyz") == "abcxyz"
++
++
++def test_hangul_digits_letters_kept() -> None:
++    """AC-S01.2 한글 음절(가~힣), 숫자, 영문자는 그대로 둔다."""
++    assert slugify("가힣abc123") == "가힣abc123"
++
++
++def test_hangul_jamo_is_not_syllable() -> None:
++    """AC-S01.2/AC-S01.3 가~힣 범위 밖의 한글 자모는 '그 밖의 문자'다."""
++    assert slugify("ㄱㅏ가") == "가"
++    assert slugify("가ㅋㅋ나") == "가-나"
++
++
++@pytest.mark.parametrize(
++    ("text", "expected"),
++    [
++        ("a b", "a-b"),
++        ("a   b", "a-b"),
++        ("a,!? b", "a-b"),
++        ("a\t\nb", "a-b"),
++        ("a_b.c", "a-b-c"),
++        ("a--b", "a-b"),
++        ("a@#$%^&*()b", "a-b"),
++        ("a😀b", "a-b"),
++    ],
++)
++def test_other_char_runs_become_single_hyphen(text: str, expected: str) -> None:
++    """AC-S01.3 그 밖의 문자가 하나 이상 이어지면 하이픈 하나로 바꾼다."""
++    assert slugify(text) == expected
++
++
++def test_non_ascii_letters_are_other_chars() -> None:
++    """AC-S01.2/AC-S01.3 ASCII 밖의 라틴 문자와 전각 숫자는 '그 밖의 문자'로 본다."""
++    assert slugify("café") == "caf"
++    assert slugify("İx") == "x"
++    assert slugify("１２a") == "a"
++
++
++def test_leading_trailing_hyphens_removed() -> None:
++    """AC-S01.4 결과의 앞뒤 하이픈은 제거한다."""
++    assert slugify("  Hello, World!!  ") == "hello-world"
++    assert slugify("-a-") == "a"
++
++
++@pytest.mark.parametrize("text", ["", "---", "   ", "!@#", "ㅋㅋㅋ"])
++def test_empty_when_nothing_remains(text: str) -> None:
++    """AC-S01.5 남는 문자가 없으면 빈 문자열을 돌려준다."""
++    assert slugify(text) == ""
++
++
++def test_mixed_example() -> None:
++    """AC-S01.1~AC-S01.4 종합 예."""
++    assert slugify("숏폼 #1 -- 하이라이트") == "숏폼-1-하이라이트"
++    assert slugify("AgentFlow v2") == "agentflow-v2"
+diff --git a/textkit/slug.py b/textkit/slug.py
+index 6493995..4a8ec07 100644
+--- a/textkit/slug.py
++++ b/textkit/slug.py
+@@ -1,5 +1,25 @@
+ """URL용 slug 생성."""
+ 
++import re
++
++# 허용 문자: ASCII 영소문자, ASCII 숫자, 한글 음절(가~힣).
++# 그 밖의 문자가 하나 이상 이어지면 하이픈 하나로 바꾼다 (AC-S01.3).
++_DISALLOWED_RUN = re.compile(r"[^a-z0-9가-힣]+")
++
++# 영문 대문자만 소문자로 바꾼다 (AC-S01.1).
++# str.lower()는 비ASCII 문자(예: 'İ' → 'i̇')를 허용 문자로 바꿀 수 있어 쓰지 않는다.
++_ASCII_LOWER = str.maketrans(
++    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
++)
++
+ 
+ def slugify(text: str) -> str:
+-    raise NotImplementedError
++    """text를 URL용 slug로 바꾼다.
++
++    - 영문 대문자는 소문자로 바꾼다.
++    - 한글 음절(가~힣), ASCII 숫자, ASCII 영문자는 그대로 둔다.
++    - 그 밖의 문자가 하나 이상 이어지면 하이픈 하나로 바꾼다.
++    - 앞뒤 하이픈은 제거한다. 남는 문자가 없으면 빈 문자열이다.
++    """
++    lowered = text.translate(_ASCII_LOWER)
++    return _DISALLOWED_RUN.sub("-", lowered).strip("-")

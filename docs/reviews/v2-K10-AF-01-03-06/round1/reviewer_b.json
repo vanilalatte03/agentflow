@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "272b8e6ddabdd48ab1b73de9624e3da388a59144",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 23,
+    "duration_ms": 91195,
+    "estimated_list_cost_usd": 0.9067890000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-K10-AF-01-03-06",
+    "commit_sha": "272b8e6ddabdd48ab1b73de9624e3da388a59144",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 865,
+        "description": "Under AC-03.4, invalidate_task only reverts downstream tasks that are VERIFIED, READY (via refresh_readiness), RETRY_WAIT or BLOCKED. Downstream tasks in RUNNING, REVIEWING, VALIDATING or INTEGRATING are not moved to pending right away. They are only sent to PENDING when the runner reaches a checkpoint (runner.py:296, 437, 467, 695). That is acceptable while the runner is alive. But if the runner process has died and a task is stuck in RUNNING etc., invalidating its predecessor leaves it in RUNNING. A restarted run_project does not recover it either, because refresh_readiness (planning.py:233-236) only handles PENDING and READY. So 'all downstream tasks return to pending' is effectively delayed indefinitely. I'm not certain this violates the AC, since recovery of stale RUNNING tasks may belong to another requirement.",
+        "evidence": "runner.py:865 comment '실행 중(RUNNING~INTEGRATING)인 후속 작업은 실행 루프가 통합 직전과 기록 직전에 확인한다.' and planning.py:233-236 only transition PENDING/READY",
+        "suggested_test": "Seed A->B, verify A, start B with apply_event START (RUNNING) and no runner. Call invalidate_task(A), then run_project again. Check whether B can reach pending, or document that the behaviour is intentional.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/domain/plan.py",
+        "line": 87,
+        "description": "Task-key uniqueness is case-sensitive, so 'T-1' and 't-1' are both accepted. WorktreeManager.prepare builds the worktree directory name and branch name straight from the key (git/repo.py:224-226). On a case-insensitive file system (the PRD mentions macOS/Windows hosts, docs/PRD.md:299), the two tasks map to the same worktree directory, and the second task reuses the first task's worktree via the path.exists() branch. The two git refs would also collide. That breaks AC-06.1 ('a separate branch and worktree per task') on those hosts. On the Linux test environment the AC holds.",
+        "evidence": "plan.py:87 `if len(keys) != len(set(keys))` (case-sensitive); repo.py:228-231 reuses the worktree whenever path.exists()",
+        "suggested_test": "Assert that validate_plan rejects [TaskSpec('T-1',...), TaskSpec('t-1',...)], or check in prepare that an existing worktree really belongs to the expected branch.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 228,
+        "description": "When prepare reuses an existing directory, it only checks that the meta file exists. It does not check that the directory is a registered worktree or that its HEAD is on the expected agentflow branch. If a stale or tampered directory is there, work may run outside the per-task branch.",
+        "evidence": "repo.py:228-231",
+        "suggested_test": "Put a plain directory and a .base file at the worktree path, then check that prepare rejects it.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 355,
+        "description": "The AC-06.3 allowed-path check is enforced only by control flow in _take_snapshot, which records a check:allowed_paths Verification. The gate decision itself does not require a passed check:allowed_paths for that SHA. With workspace=None and allow_unisolated or fake adapters, there is no path check at all. Making the gate (or _mark_verified) require a passed allowed_paths record for the same SHA would guard against regressions.",
+        "evidence": "runner.py:345-348 returns the agent-reported SHA without a path check when there is no workspace",
+        "suggested_test": "Assert that _mark_verified refuses a SHA that has no passed check:allowed_paths record.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "tests/unit/test_plan.py",
+        "line": 53,
+        "description": "The AC-03.2 three-node cycle test checks only that the start equals the end and the set of nodes. It does not check that consecutive pairs in the path are real dependency edges. An implementation that returned the nodes in the wrong order would still pass. The current implementation is correct.",
+        "evidence": "test_plan.py:54-55",
+        "suggested_test": "Assert all(b in graph[a] for a, b in zip(cycle, cycle[1:])), or compare against the exact expected path ['A','C','B','A'].",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 51,
+        "description": "If repo_path is an existing regular file rather than a directory, the error code is path_not_found. The code is still distinguishable, so this does not violate AC-01.2, but the message could mislead the user. Separately, git rejecting the repo for ownership ('dubious ownership') is also reported as not_a_git_repository.",
+        "evidence": "projects.py:45,51-52",
+        "suggested_test": "Add a case that registers a file path and check the error code and message.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

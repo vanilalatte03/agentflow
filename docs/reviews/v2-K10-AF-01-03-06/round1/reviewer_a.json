@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "272b8e6ddabdd48ab1b73de9624e3da388a59144",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 15,
+    "duration_ms": 100434,
+    "estimated_list_cost_usd": 0.7701146000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-K10-AF-01-03-06",
+    "commit_sha": "272b8e6ddabdd48ab1b73de9624e3da388a59144",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 204,
+        "description": "integrity_fingerprint hashes the shared .git tree, including `index`, `worktrees/*/index` and `HEAD`, as well as ORIG_HEAD, FETCH_HEAD, gc.* and similar files. Ordinary read-style git commands run by the implementer inside the worktree, such as `git status` or `git diff`, can rewrite the index opportunistically, for example when racily-clean entries get refreshed right after `worktree add`. If that happens, the fingerprint changes and runner.py:225 blocks the task as a 'security' violation. A real Claude Code session commonly runs git status, so real runs may be BLOCKED by false positives. I did not reproduce this, so it is uncertain. I found no evidence that only FakeAdapter tests cover this path.",
+        "evidence": "repo.py:205-214 excludes only objects/ and logs/; the index files are included. runner.py:225-230 blocks unconditionally on any difference.",
+        "suggested_test": "In a real git worktree made by prepare(), take the fingerprint, edit a file, run `git status` in the worktree, and assert the fingerprint is unchanged (or assert that index-only differences are tolerated).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 865,
+        "description": "invalidate_task does not move downstream tasks in RUNNING, REVIEWING, VALIDATING or INTEGRATING. It relies on the running loop to re-check later. If the runner process died while such a task was mid-run (the module docstring says lease expiry is not handled), the task stays in that state forever, and neither refresh_readiness nor run_project recovers it to `pending`. AC-03.4 says to return 'all downstream tasks to pending', so this is a gap in the crash case. It is close to the AF-10 lease requirement, which is why I did not rate it high.",
+        "evidence": "runner.py:865 comment; planning.py:233-236 handles only PENDING/READY; runner.py:12 'lease 만료 처리 없음'",
+        "suggested_test": "Put a downstream task in RUNNING with no runner alive, call invalidate_task on its upstream, then call run_project/refresh_readiness, and check the downstream state.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 228,
+        "description": "prepare() decides whether to reuse a worktree only from whether the directory exists. Suppose the runtime directory is deleted while the branch `agentflow/vN/key` and the worktree registration remain. The next `worktree add -b` then fails permanently because the branch already exists, and the task goes BLOCKED. Conversely, if the directory exists, prepare() does not check that it is a worktree registered on that branch.",
+        "evidence": "repo.py:228-246",
+        "suggested_test": "Delete the worktree directory and the .base file after prepare(), call prepare() again, and check the behavior.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-06",
+        "file": "src/agentflow/git/repo.py",
+        "line": 206,
+        "description": "integrity_fingerprint does not catch file I/O exceptions. If a file vanishes between rglob and read_bytes (for example a transient lock file such as index.lock from the user's git activity), FileNotFoundError propagates out of run_task and the task is left in RUNNING.",
+        "evidence": "repo.py:206-216; runner.py:217,225 have no try/except",
+        "suggested_test": "Monkeypatch read_bytes to raise FileNotFoundError and check that the task does not stay RUNNING.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 268,
+        "description": "export() calls subprocess directly instead of going through run_git, so it skips the _GIT_LOCATION_VARS stripping and _SAFE_CONFIG. If the orchestrator environment has GIT_DIR or similar set, it reads objects from a different repository than the target repo.",
+        "evidence": "repo.py:268-291 vs run_git at 64-79",
+        "suggested_test": "Run export() with GIT_DIR set to another repository and confirm it reads the target repo.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 53,
+        "description": "git rev-parse --show-toplevel returns the linked worktree's own path, so the same repository can be registered twice through its main working tree and a linked worktree. AC-01.3 is about path normalization, so this is outside it, but it leaves a gap in the AC's stated purpose (preventing duplicate registration). Also, a requirements_path inside .git (for example `.git/config`) passes the is_relative_to(top) check.",
+        "evidence": "projects.py:53,68,77",
+        "suggested_test": "Register the main repo, then register its `git worktree add` path and check the result.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

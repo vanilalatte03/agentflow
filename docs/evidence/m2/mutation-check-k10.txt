@@ -1,0 +1,42 @@
+high 결함 무시 | 잡힘 | tests/unit/test_gate.py:31: AssertionError
+무효 리뷰를 통과로 처리 | 잡힘 | E           AttributeError: 'InvalidReview' object has no attribute 'findings'
+스냅샷 SHA 검사 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+재시도 한도 1 초과 허용 | 잡힘 | tests/e2e/test_vertical_slice.py:202: AssertionError
+Fake 증거 포함 | 잡힘 | tests/e2e/test_vertical_slice.py:138: AssertionError
+내림 대신 반올림 | 잡힘 | E       AssertionError: assert '66.7% (2/3)' == '66.6% (2/3)'
+타임아웃을 통과로 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+FK 끄기 | 잡힘 | E           AssertionError: assert 0 == 1
+통합 중복 방지 제거 | 잡힘 | E       sqlite3.IntegrityError: UNIQUE constraint failed: integrations.task_id, integrations.commit_sha
+통합 직전 선행 작업 재확인 제거 | 잡힘 | tests/integration/test_review_round1_fixes.py:93: AssertionError
+전이 트리거 무력화 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="illegal_transition"):
+현재 SHA 증거 조건 제거 | 잡힘 | tests/integration/test_review_round1_fixes.py:338: AssertionError
+최신 증거만 | 잡힘 | tests/integration/test_review_round1_fixes.py:322: AssertionError
+연쇄 무효화 제거 | 잡힘 | E       AssertionError: assert '66.6% (2/3)' == '0.0% (0/3)'
+에이전트가 보고한 SHA 신뢰 | 잡힘 | E           AssertionError: assert 'blocked' == 'verified'
+허용 경로 검사 제거 | 잡힘 | E       IndexError: list index out of range
+미커밋 변경 보호 제거 | 잡힘 | >       with pytest.raises(DirtyRepositoryError):
+작업 worktree에서 검사 | 잡힘 | E       AssertionError: assert ['failed'] == ['failed', 'passed']
+저장소 hook 실행 허용 | 잡힘 | E       AssertionError: assert not True
+리뷰 Fake 여부 무시 | 잡힘 | tests/e2e/test_vertical_slice.py:523: AssertionError
+rename 감지로 원래 경로 숨김 | 잡힘 | E       AssertionError: assert 'tests/acceptance/test_slugify_acceptance.py' in ['tests/unit/test_moved.py']
+기준선 상태 되돌리기 허용 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="baseline_immutable"):
+재시도 대기 중 선행 상실 무시 | 잡힘 |             apply_event(s, None, t2, TaskEvent.IMPLEMENTATION_FAILED)
+기록 직전 선행 재확인 제거 | 잡힘 | E       AssertionError: assert 'verified' == 'pending'
+차단 시 선행 상실 무시 | 잡힘 | E       AssertionError: assert 'blocked' == 'pending'
+속성 파일 변경 허용 | 잡힘 | E       AssertionError: assert not True
+리뷰 중 복사본 변경 무시 | 잡힘 | tests/integration/test_review_v2_round2_fixes.py:245: AssertionError
+사용자 저장소 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+스키마 지문 검사 제거 | 잡힘 | >       with pytest.raises(SchemaMismatchError):
+요구사항 기준선 이동 허용 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="baseline_immutable"):
+기준선 버전 역행 허용 (서비스) | 잡힘 | E       sqlite3.IntegrityError: baseline_version_backward
+기준선 버전 역행 허용 (DB) | 잡힘 |             with pytest.raises(BaselineImmutableError, match="새롭지 않아"):
+지문에서 트리거 누락 | 잡힘 | E       AssertionError: assert {'trg_baselin...s_transition'} <= set()
+원본 해시를 텍스트로 | 잡힘 | E       AssertionError: assert '2751a3a2f303...06a941725be80' == '4ad3ef64dfb8...9b150d2a7d213'
+작업 선점 재확인 제거 | 잡힘 |         except KeyError:
+승인 기준선 1개 인덱스 제거 | 잡힘 | >       with sf() as s, pytest.raises(IntegrityError, match="UNIQUE"):
+경로 오류를 500으로 | 잡힘 |         with sf.begin() as s, pytest.raises(RegistrationError) as info:
+격리 없는 실제 어댑터 허용 | 잡힘 | >       with pytest.raises(ValueError, match="작업 공간"):
+fsmonitor 설정 실행 허용 | 잡힘 | E       AssertionError: assert not True
+GIT_DIR 등 환경 변수 물려받기 | 잡힘 | E       AssertionError: assert PosixPath('/tmp/pytest-of-root/pytest-424/test_git_location_env_vars_are0/other
+공유 .git 변경 무시 | 잡힘 | E       AssertionError: assert 'verified' == 'blocked'
+killed 41 / 41
