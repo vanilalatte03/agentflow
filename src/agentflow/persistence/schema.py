@@ -213,6 +213,9 @@ class Review(Base):
     valid: Mapped[bool]
     invalid_reason: Mapped[str | None] = mapped_column(Text, default=None)
     is_fake: Mapped[bool]
+    adapter: Mapped[str | None] = mapped_column(String(50), default=None)
+    """리뷰를 만든 어댑터 (claude_code_cli, codex_cli, fake). 교차 모델 판정에 쓴다 (AC-07.5)."""
+    model: Mapped[str | None] = mapped_column(String(100), default=None)
 
 
 class Verification(Base):
@@ -226,6 +229,7 @@ class Verification(Base):
     status: Mapped[str] = mapped_column(String(20))
     exit_code: Mapped[int | None] = mapped_column(default=None)
     evidence_path: Mapped[str | None] = mapped_column(Text, default=None)
+    tool_version: Mapped[str | None] = mapped_column(String(200), default=None)
     is_fake: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 

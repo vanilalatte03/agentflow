@@ -184,18 +184,28 @@ def _fake_adapter(valid: bool) -> FakeAdapter:
     return FakeAdapter({AgentRole.REVIEWER_A: [FakeReply(good if valid else {"unexpected": True})]})
 
 
-@pytest.mark.parametrize("kind", ["fake", "claude"])
+@pytest.mark.parametrize("kind", ["fake", "claude", "codex"])
 @pytest.mark.parametrize("valid", [True, False])
 async def test_shared_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, valid: bool
 ) -> None:
     """같은 요청에 대해 두 어댑터가 같은 검증 경로를 지난다: 올바르면 파싱, 아니면 실행 오류."""
     monkeypatch.setenv("FAKE_CLAUDE_SCENARIO", "ok_review" if valid else "bad_schema")
-    impl: AgentAdapter = _fake_adapter(valid) if kind == "fake" else adapter(tmp_path)
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", "ok_review" if valid else "bad_schema")
+    impl: AgentAdapter
+    if kind == "fake":
+        impl = _fake_adapter(valid)
+    elif kind == "claude":
+        impl = adapter(tmp_path)
+    else:
+        from agentflow.agents.codex import CodexAdapter
+
+        fake_codex = Path(__file__).resolve().parents[1] / "fixtures" / "fake_codex.py"
+        impl = CodexAdapter(executable=[PY, str(fake_codex)])
     out = await impl.run(request())
     assert out.is_fake is (kind == "fake")
     if valid:
-        assert validate_output(out, ReviewOutput).verdict.value == "pass"
+        assert validate_output(out, ReviewOutput).verdict.value == "pass"  # 세 어댑터 공통
     else:
         with pytest.raises(OutputValidationError, match="스키마 불일치"):
             validate_output(out, ReviewOutput)

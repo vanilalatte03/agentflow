@@ -533,3 +533,25 @@ def test_real_adapter_without_workspace_is_refused(
     stub = NonFakeStubAdapter()
     with pytest.raises(ValueError, match="작업 공간"):
         TaskRunner(sf, {IMPL: stub, A: stub, B: stub}, config)
+
+
+@pytest.mark.parametrize(("b_name", "cross"), [("fake", False), ("other-provider", True)])
+async def test_cross_model_flag_recorded(
+    sf: sessionmaker[Session], tmp_path: Path, b_name: str, cross: bool
+) -> None:
+    """AC-07.5: 두 리뷰어의 어댑터와 교차 모델 여부를 기록한다."""
+    seeded = seed(sf)
+    impl_a = FakeAdapter({IMPL: [implementer_ok()], A: [review()]})
+    rev_b = FakeAdapter({B: [review()]}, name=b_name)
+    config = RunnerConfig(  # 이름만 다른 Fake라 격리 없는 실행을 명시적으로 허용
+        checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e", allow_unisolated=True
+    )
+    runner = TaskRunner(sf, {IMPL: impl_a, A: impl_a, B: rev_b}, config)
+    await runner.run_project(seeded.project_id)
+    with sf() as s:
+        ev = s.scalars(select(Event).where(Event.event_type == "reviews_recorded")).one()
+        reviews = {r.role: r.adapter for r in s.scalars(select(Review))}
+    payload = json.loads(ev.payload_json)
+    assert payload["cross_model"] is cross
+    assert payload["adapters"] == {"reviewer_a": "fake", "reviewer_b": b_name}
+    assert reviews == {"reviewer_a": "fake", "reviewer_b": b_name}

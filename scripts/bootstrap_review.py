@@ -18,20 +18,24 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from agentflow.agents.codex import to_strict_schema
 from agentflow.agents.redact import redact
 from agentflow.domain.gate import check_review_identity, evaluate_reviews
 from agentflow.domain.models import AgentRole, ReviewOutput
 
 ROOT = Path(__file__).resolve().parent.parent
 CLAUDE = shutil.which("claude") or "claude"
+CODEX = shutil.which("codex") or "codex"
 GIT = shutil.which("git") or "git"
 
 FOCUS = {
@@ -143,8 +147,68 @@ async def run_reviewer(role: str, prompt: str, cwd: Path) -> dict[str, Any]:
     raise RuntimeError(f"{role} 실패: {last_error}")
 
 
+async def run_reviewer_codex(role: str, prompt: str, cwd: Path) -> dict[str, Any]:
+    """리뷰 B를 Codex로 (교차 모델, M3). 읽기 전용 샌드박스, 엄격 스키마.
+
+    결과를 Claude 쪽과 같은 모양({"structured_output": ...})으로 맞춰 돌려준다.
+    """
+    with tempfile.TemporaryDirectory(prefix="review-codex-") as tmp:
+        schema_file = Path(tmp) / "schema.json"
+        last = Path(tmp) / "last.txt"
+        schema_file.write_text(json.dumps(to_strict_schema(ReviewOutput.model_json_schema())))
+        argv = [
+            CODEX, "exec", "--json", "--ephemeral", "--sandbox", "read-only",
+            "--skip-git-repo-check", "-C", str(cwd), "--output-schema", str(schema_file),
+            "-o", str(last), "-",
+        ]  # fmt: skip
+        last_error = ""
+        for attempt in (1, 2):
+            started = time.monotonic()
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=1200)
+            if proc.returncode == 0 and last.exists() and last.read_text().strip():
+                usage: Any = None
+                for line in out.decode(errors="replace").splitlines():
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(ev, dict):
+                        event = cast(dict[str, Any], ev)
+                        if event.get("type") == "turn.completed":
+                            usage = event.get("usage")
+                return {
+                    "structured_output": json.loads(last.read_text()),
+                    "_adapter": "codex_cli",
+                    "_tools": "codex exec --sandbox read-only",
+                    "_usage": usage,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "total_cost_usd": "unknown",
+                }
+            last_error = redact(
+                f"exit={proc.returncode} stderr={err.decode()[-400:]} stdout={out.decode()[-800:]}"
+            )
+            print(f"[review] {role}(codex) 시도 {attempt} 실패: {last_error}", file=sys.stderr,
+                  flush=True)  # fmt: skip
+            await asyncio.sleep(10)
+        raise RuntimeError(f"{role}(codex) 실패: {last_error}")
+
+
 async def run_both(prompts: dict[str, str], cwd: Path) -> list[dict[str, Any]]:
-    return list(await asyncio.gather(*(run_reviewer(r, prompts[r], cwd) for r in prompts)))
+    """리뷰 A는 Claude, 리뷰 B는 Codex (AGENTFLOW_REVIEW_B=claude면 둘 다 Claude)."""
+    use_codex = os.environ.get("AGENTFLOW_REVIEW_B", "codex") == "codex"
+    jobs = [
+        run_reviewer_codex(r, prompts[r], cwd)
+        if (r == "reviewer_b" and use_codex)
+        else run_reviewer(r, prompts[r], cwd)
+        for r in prompts
+    ]
+    return list(await asyncio.gather(*jobs))
 
 
 def main(label: str, round_name: str, req_ids: list[str]) -> int:
@@ -193,10 +257,11 @@ def main(label: str, round_name: str, req_ids: list[str]) -> int:
         record = {
             "_meta": {
                 "commit_sha": sha,
-                "adapter": "claude_code_cli",
-                "models": list(out.get("modelUsage", {})),
-                "cross_model": False,
-                "tools": "Read,Grep,Glob",
+                "adapter": out.get("_adapter", "claude_code_cli"),
+                "models": list(out.get("modelUsage", {})) or ["unknown"],
+                "cross_model": len({o.get("_adapter", "claude_code_cli") for o in raw}) > 1,
+                "tools": out.get("_tools", "Read,Grep,Glob"),
+                "codex_usage_tokens": out.get("_usage"),
                 "permission_mode": "plan",
                 "snapshot_unchanged": before == after,
                 "excluded_from_snapshot": ["docs/reviews/"],

@@ -685,8 +685,29 @@ class TaskRunner:
                         valid=valid,
                         invalid_reason=None if isinstance(item, ReviewOutput) else item.reason,
                         is_fake=result.is_fake,
+                        adapter=result.adapter,
+                        model=result.model,
                     )
                 )
+            # AC-07.5: 교차 모델 여부를 기록한다. 어댑터(공급자)가 다르면 교차 모델이다.
+            # Codex는 모델 이름을 내지 않으므로 공급자 단위로 판정한다.
+            adapters = {r.value: res.adapter for r, res, _aid in outcomes}
+            s.add(
+                Event(
+                    run_id=run_id,
+                    task_id=ctx.task_id,
+                    event_type="reviews_recorded",
+                    payload_json=json.dumps(
+                        {
+                            "sha": sha,
+                            "adapters": adapters,
+                            "models": {r.value: res.model for r, res, _aid in outcomes},
+                            "cross_model": len(set(adapters.values())) > 1,
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
+            )
         any_fake = any(result.is_fake for _role, result, _aid in outcomes)
         return evaluate_reviews(parsed), env_error, any_fake
 
@@ -712,6 +733,7 @@ class TaskRunner:
                         status="passed" if r.passed else "failed",
                         exit_code=r.exit_code,
                         evidence_path=r.log_path,
+                        tool_version=r.tool_version,
                         is_fake=is_fake,
                     )
                 )
