@@ -36,6 +36,7 @@ class FakeAdapter:
 
     scripts: dict[AgentRole, Script]
     name: str = "fake"
+    is_fake_adapter: bool = True
     requests: list[AgentRequest] = field(default_factory=lambda: list[AgentRequest]())
     _calls: defaultdict[AgentRole, int] = field(default_factory=lambda: defaultdict(int))
 

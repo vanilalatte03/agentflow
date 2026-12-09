@@ -413,7 +413,8 @@ def tree_hash(root: Path) -> str:
         if p.is_symlink():
             h.update(b"L" + rel + os.readlink(p).encode())
         elif p.is_file():
-            h.update(b"F" + rel + hashlib.sha256(p.read_bytes()).digest())
+            mode = p.stat().st_mode & 0o7777  # 실행 권한 변경도 감지한다 (M3 리뷰 지적)
+            h.update(b"F" + rel + oct(mode).encode() + hashlib.sha256(p.read_bytes()).digest())
         elif p.is_dir():
             h.update(b"D" + rel)
     return h.hexdigest()

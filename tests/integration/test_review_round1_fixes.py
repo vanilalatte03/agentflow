@@ -394,7 +394,8 @@ async def test_full_history_restored_in_new_process(
         "attempts": 6,
         "events": restored["counts"]["events"],
         "reviews": 4,
-        "verifications": 2,
+        # 리뷰 결함이 있어도 모든 수정본에 검사를 실행한다 (AC-09.2): 검사 2회 + task_verified 1
+        "verifications": 3,
     }
     assert restored["counts"]["events"] >= 12
 

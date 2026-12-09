@@ -134,6 +134,8 @@ class Task(Base):
     blocked_reason: Mapped[str | None] = mapped_column(Text, default=None)
     owner_run_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id"), default=None)
     """이 작업을 마지막으로 선점한 실행. 고아 판정에 쓴다 (AF-10)."""
+    last_feedback_json: Mapped[str | None] = mapped_column(Text, default=None)
+    """구현 에이전트에게 다음 시도에 줄 결함 목록. 실행이 끊겼다 재개돼도 유지된다 (AC-09.1)."""
     hold_reason: Mapped[str | None] = mapped_column(Text, default=None)
     """사람 확인 대기 (보안 차단 등). 있으면 상태와 무관하게 ready가 되지 않는다.
     연쇄 무효화로 pending이 되어도 유지되며, release_hold나 unblock_task로만 풀린다."""

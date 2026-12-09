@@ -108,7 +108,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                check_dir = self._export(sha)  # 검사는 리뷰와 별개의 새 복사본에서\n",
+        "                check_dir = self._export(sha)\n",
         "                check_dir = wt.path if wt else None\n",
         "작업 worktree에서 검사",
     ),
@@ -157,12 +157,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "차단 시 선행 상실 무시",
     ),
     ("src/agentflow/git/repo.py", '"**/.gitattributes", ', "", "속성 파일 변경 허용"),
-    (
-        RUNNER,
-        "            if review_dir is not None and tree_hash(review_dir) != before_hash:",
-        "            if False:",
-        "리뷰 중 복사본 변경 무시",
-    ),
     (
         RUNNER,
         "            if user_before is not None and self._user_repo_state() != user_before:",
@@ -309,6 +303,42 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "",
         "선행 ABA 무시",
     ),
+    # M3 교차 모델 리뷰 지적
+    (
+        RUNNER,
+        'tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None',
+        "tampered = None",
+        "리뷰 중 복사본 변경 무시",
+    ),
+    (RUNNER, "if round_no == 1 and retryable:", "if False:", "리뷰어 재실행 제거"),
+    (
+        RUNNER,
+        "feedback = [*decision.feedback, *gate_findings]",
+        "feedback = list(decision.feedback)",
+        "리뷰 실패 시 검사 결과 누락",
+    ),
+    (
+        RUNNER,
+        "feedback: list[Finding] = self._load_feedback(task_id)",
+        "feedback: list[Finding] = []",
+        "재개 시 피드백 유실",
+    ),
+    (RUNNER, "            if missing:", "            if False:", "필수 검사 누락 허용"),
+    (
+        CHECKS,
+        "os.killpg(proc.pid, signal.SIGKILL)  # 손자",
+        "proc.kill()  # 손자",
+        "시간 초과 시 손자 프로세스 방치",
+    ),
+    (
+        CHECKS,
+        'and f"No module named {spec.argv[2]}" in text',
+        "and False",
+        "모듈 없음을 일반 실패로",
+    ),
+    ("src/agentflow/git/repo.py", "oct(mode).encode() + ", "", "파일 모드 변경 무시"),
+    ("src/agentflow/agents/claude_code.py", 'r"\\b429\\b|"', 'r""', "429 한도 초과 미분류"),
+    (RUNNER, '        attempt.status = "failed"', "        pass", "무효 출력 attempt를 성공으로"),
 ]
 
 

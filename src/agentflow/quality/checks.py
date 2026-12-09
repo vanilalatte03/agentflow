@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import os
+import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -60,6 +62,7 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
             cwd=cwd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,  # 시간 초과 시 손자 프로세스까지 정리하기 위함
         )
     except FileNotFoundError:
         return CheckResult(spec.name, False, None, False, True, 0, f"도구 없음: {spec.argv[0]}")
@@ -68,9 +71,12 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=spec.timeout_sec)
     except TimeoutError:
         timed_out = True
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        out, _ = await proc.communicate()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)  # 손자 프로세스가 출력을 잡고 있어도 끝나게
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
+        except TimeoutError:
+            out = b"[timeout: output not collected]"
     duration = int((time.monotonic() - started) * 1000)
     text = _tail(out)
     log_path: str | None = None
@@ -78,7 +84,13 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
         log_path = await asyncio.to_thread(_write_log, log_dir, spec.name, text)
     code = proc.returncode
     passed = (not timed_out) and code == 0
-    return CheckResult(spec.name, passed, code, timed_out, False, duration, text, log_path)
+    # `python -m 도구`에서 모듈이 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적)
+    module_missing = (
+        not passed and len(spec.argv) > 2 and spec.argv[1] == "-m"
+        and f"No module named {spec.argv[2]}" in text
+    )  # fmt: skip
+    return CheckResult(spec.name, passed, code, timed_out, module_missing, duration, text,
+                       log_path)  # fmt: skip
 
 
 async def _tool_version(spec: CheckSpec, cwd: Path) -> str | None:

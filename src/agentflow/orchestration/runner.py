@@ -29,6 +29,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentflow.agents.base import AgentAdapter, OutputValidationError, validate_output
+from agentflow.agents.redact import bounded, redact
 from agentflow.domain.gate import (
     GateDecision,
     InvalidReview,
@@ -116,6 +117,10 @@ class RunnerConfig:
     allowed_paths: list[str] = field(default_factory=lambda: list[str]())
     """구현 에이전트가 바꿀 수 있는 경로 (glob). 밖을 바꾸면 그 스냅샷은 실패한다 (AC-06.3).
     기본값은 빈 목록(아무것도 허용 안 함). 명시해야만 열린다 (fail-closed, v2 리뷰 4회차)."""
+    required_checks: list[str] = field(
+        default_factory=lambda: ["pytest", "ruff", "pyright", "bandit"]
+    )
+    """작업 공간을 쓰는 실제 실행에서 반드시 있어야 하는 검사 이름 (AC-08.1)."""
     allow_unisolated: bool = False
     """작업 공간 없이 실제(non-fake) 어댑터를 쓰는 것을 허용할지. 테스트 스텁 전용."""
 
@@ -154,10 +159,18 @@ class TaskRunner:
         self._sf = session_factory
         self._adapters = adapters
         self._config = config
-        real = sorted({a.name for a in adapters.values() if a.name != "fake"})
+        real = sorted(
+            {a.name for a in adapters.values() if not getattr(a, "is_fake_adapter", False)}
+        )  # 이름이 아니라 명시적 표시로 판정한다 (M3 리뷰 지적)
         if real and config.workspace is None and not config.allow_unisolated:
             # 실제 에이전트를 격리 없이(현재 디렉터리에서) 돌리지 않는다 (fail-closed)
             raise ValueError(f"실제 어댑터 {real}는 작업 공간(workspace) 없이 실행할 수 없음")
+        if config.workspace is not None:
+            names = {c.name for c in config.checks}
+            missing = sorted(set(config.required_checks) - names)
+            if missing:
+                # 필수 검사가 빠진 설정으로 게이트를 통과시키지 않는다 (AC-08.1, 08.3)
+                raise ValueError(f"필수 검사 누락: {missing}")
         self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
 
     # ------------------------------------------------------------------ run
@@ -235,7 +248,7 @@ class TaskRunner:
     # ----------------------------------------------------------------- task
     async def run_task(self, run_id: int, task_id: int) -> TaskStatus:
         ctx = self._load_context(task_id)
-        feedback: list[Finding] = []
+        feedback: list[Finding] = self._load_feedback(task_id)
         while True:
             status = self._status(task_id)
             if status is TaskStatus.RETRY_WAIT:
@@ -256,7 +269,7 @@ class TaskRunner:
             workdir = str(wt.path) if wt else None
             user_before = self._user_repo_state()
             git_before = self._integrity(wt)
-            impl_result, _ = await self._call_agent(
+            impl_result, impl_attempt = await self._call_agent(
                 run_id,
                 ctx,
                 AgentRole.IMPLEMENTER,
@@ -286,54 +299,59 @@ class TaskRunner:
             snapshot = self._take_snapshot(run_id, ctx, wt, impl_result)
             if isinstance(snapshot, str):
                 feedback = [Finding(severity=Severity.HIGH, description=snapshot)]
+                self._save_feedback(task_id, feedback)
+                if snapshot.startswith("구현 출력 오류"):
+                    with self._sf.begin() as s:
+                        _mark_attempt_invalid(s, impl_attempt, snapshot)
                 self._move(run_id, task_id, TaskEvent.IMPLEMENTATION_FAILED, {"reason": snapshot})
                 continue
             sha = snapshot.sha
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
-            # 리뷰와 검사는 스냅샷 SHA를 풀어 낸 복사본에서 한다 (작업 worktree 오염 방지).
+            # 리뷰는 리뷰어마다 따로 푼 복사본에서, 검사는 또 다른 새 복사본에서 한다.
+            review_failure: str | None = None
+            decision, env_error, reviews_fake = GateDecision(passed=False), None, False
             try:
-                review_dir = self._export(sha)
-            except GitError as exc:
-                return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
-            before_hash = tree_hash(review_dir) if review_dir else None
-
-            decision, env_error, reviews_fake = await self._review(
-                run_id, ctx, sha, str(review_dir) if review_dir else None
-            )
+                decision, env_error, reviews_fake = await self._review(run_id, ctx, sha)
+            except* GitError as eg:
+                review_failure = f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
+            if review_failure is not None:
+                return self._block(run_id, task_id, review_failure)
             if env_error is not None:
                 return self._block(run_id, task_id, env_error)
-            if review_dir is not None and tree_hash(review_dir) != before_hash:
-                # 리뷰가 읽기 전용이 아니었다. 그 리뷰 결과는 같은 스냅샷에 대한 것이라 볼 수 없다.
-                decision = GateDecision(
-                    passed=False,
-                    reasons=["리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)"],
-                    feedback=[],
-                )
-            if not decision.passed:
-                feedback = decision.feedback
-                self._move(
-                    run_id, task_id, TaskEvent.CHANGES_REQUESTED, {"reasons": decision.reasons}
-                )
-                continue
-            self._move(run_id, task_id, TaskEvent.REVIEWS_PASSED)
 
             # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
             is_fake = impl_result.is_fake or reviews_fake
+            # 리뷰 결과와 관계없이 모든 수정본에 자동 검증 전체를 실행한다 (AC-09.2).
+            # 리뷰에서 결함이 나와도 검사 결과를 함께 피드백으로 준다.
             try:
-                check_dir = self._export(sha)  # 검사는 리뷰와 별개의 새 복사본에서
+                check_dir = self._export(sha)
             except GitError as exc:
                 return self._block(run_id, task_id, f"스냅샷 복사본 준비 실패: {exc}")
             gate = await self._validate(run_id, ctx, sha, is_fake, check_dir)
             if gate == "env_error":
                 return self._block(run_id, task_id, "필수 검사 도구 없음")
-            if isinstance(gate, list):
-                feedback = gate
+            gate_findings = gate if isinstance(gate, list) else []
+            if not decision.passed:
+                feedback = [*decision.feedback, *gate_findings]
+                self._save_feedback(task_id, feedback)
+                self._move(
+                    run_id,
+                    task_id,
+                    TaskEvent.CHANGES_REQUESTED,
+                    {"reasons": decision.reasons,
+                     "gate_failed": [f.description for f in gate_findings]},
+                )  # fmt: skip
+                continue
+            self._move(run_id, task_id, TaskEvent.REVIEWS_PASSED)
+            if gate_findings:
+                feedback = gate_findings
+                self._save_feedback(task_id, feedback)
                 self._move(
                     run_id,
                     task_id,
                     TaskEvent.GATE_FAILED,
-                    {"failed": [f.description for f in gate]},
+                    {"failed": [f.description for f in gate_findings]},
                 )
                 continue
             self._move(run_id, task_id, TaskEvent.GATE_PASSED)
@@ -480,6 +498,20 @@ class TaskRunner:
             s.get_one(Task, task_id).owner_run_id = run_id
             return apply_event(s, run_id, task_id, TaskEvent.START)
 
+    def _save_feedback(self, task_id: int, feedback: Sequence[Finding]) -> None:
+        with self._sf.begin() as s:
+            s.get_one(Task, task_id).last_feedback_json = json.dumps(
+                [f.model_dump(mode="json") for f in feedback], ensure_ascii=False
+            )
+
+    def _load_feedback(self, task_id: int) -> list[Finding]:
+        """재개된 실행에서도 마지막 결함 피드백을 이어 준다 (AC-09.1, M3 리뷰 지적)."""
+        with self._sf() as s:
+            raw = s.get_one(Task, task_id).last_feedback_json
+        if not raw:
+            return []
+        return [Finding.model_validate(f) for f in json.loads(raw)]
+
     def _dependency_shas(self, task_id: int) -> dict[int, str | None]:
         with self._sf() as s:
             return dependency_shas(s, task_id)
@@ -620,7 +652,11 @@ class TaskRunner:
             a.exit_code = result.exit_code
             a.error = result.error
             a.is_fake = result.is_fake
-            a.usage_json = json.dumps(result.usage, ensure_ascii=False) if result.usage else None
+            a.usage_json = (
+                bounded(redact(json.dumps(result.usage, ensure_ascii=False)), 8192)
+                if result.usage
+                else None
+            )  # 외부 출력이므로 마스킹하고 크기를 제한한다 (AC-05.4)
             a.model = result.model
             a.log_path = result.log_path
             s.add(
@@ -641,34 +677,63 @@ class TaskRunner:
         return result, attempt_id
 
     async def _review(
-        self, run_id: int, ctx: _TaskContext, sha: str, workdir: str | None
+        self, run_id: int, ctx: _TaskContext, sha: str
     ) -> tuple[GateDecision, str | None, bool]:
         """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2).
 
+        - 리뷰어마다 따로 푼 복사본을 쓰고 전후 해시를 비교한다. 바뀌었으면 그 리뷰만 무효다
+          (AC-07.4). 두 리뷰어가 같은 복사본을 동시에 쓰지 않는다 (M3 리뷰 지적).
+        - 리뷰어의 실행 오류나 복사본 변경은 리뷰어만 한 번 다시 실행한다. 구현 에이전트의
+          재시도 예산을 쓰지 않는다 (M3 리뷰 지적).
+        - TaskGroup: 한 리뷰어가 예외로 끝나면 다른 리뷰어도 정리된다.
         (판정, 환경 오류 사유, Fake 리뷰 포함 여부)를 돌려준다.
-        리뷰어는 스냅샷 SHA를 풀어 낸 복사본을 읽는다. 실행 전후 해시 비교는 M3 (AC-07.4).
         """
         prompt = self._reviewer_prompt(ctx, sha)
+        records: list[tuple[AgentRole, AgentResult, int, str | None]] = []
 
-        async def one(role: AgentRole) -> tuple[AgentRole, AgentResult, int]:
-            result, attempt_id = await self._call_agent(run_id, ctx, role, prompt, workdir=workdir)
-            return role, result, attempt_id
+        async def one(role: AgentRole) -> tuple[AgentRole, AgentResult, int, str | None]:
+            result: AgentResult | None = None
+            attempt_id = 0
+            tampered: str | None = None
+            for round_no in (1, 2):
+                copy_dir = self._export(sha)
+                before = tree_hash(copy_dir) if copy_dir else None
+                result, attempt_id = await self._call_agent(
+                    run_id, ctx, role, prompt, workdir=str(copy_dir) if copy_dir else None
+                )
+                changed = copy_dir is not None and tree_hash(copy_dir) != before
+                tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None
+                retryable = result.status is AgentResultStatus.ERROR or tampered is not None
+                if round_no == 1 and retryable:
+                    records.append((role, result, attempt_id, tampered))  # 감사 기록용
+                    continue
+                break
+            if result is None:  # 반복문이 최소 1회 실행되므로 도달하지 않는다
+                raise RuntimeError("리뷰어 호출 결과가 없다")
+            return role, result, attempt_id, tampered
 
-        outcomes = await asyncio.gather(*(one(r) for r in REVIEWER_ROLES))
+        async with asyncio.TaskGroup() as tg:
+            tasks = [tg.create_task(one(r)) for r in REVIEWER_ROLES]
+        outcomes = [t.result() for t in tasks]
         parsed: dict[AgentRole, ReviewOutput | InvalidReview] = {}
         env_error: str | None = None
         with self._sf.begin() as s:
-            for role, result, attempt_id in outcomes:
-                if result.status is AgentResultStatus.BLOCKED:
+            for role, result, attempt_id, tampered in [*records, *outcomes]:
+                final = (role, result, attempt_id, tampered) in outcomes
+                if final and result.status is AgentResultStatus.BLOCKED:
                     env_error = f"{role.value} 차단: {result.error}"
                 review = self._parse(result, ReviewOutput)
                 item: ReviewOutput | InvalidReview
-                if isinstance(review, str):
+                if tampered is not None:
+                    item = InvalidReview(tampered)
+                elif isinstance(review, str):
                     item = InvalidReview(review)
                 else:
                     item = check_review_identity(review, role, ctx.key, sha) or review
-                parsed[role] = item
-                valid = isinstance(item, ReviewOutput)
+                if final:
+                    parsed[role] = item
+                if isinstance(item, InvalidReview):
+                    _mark_attempt_invalid(s, attempt_id, item.reason)
                 s.add(
                     Review(
                         attempt_id=attempt_id,
@@ -682,7 +747,7 @@ class TaskRunner:
                         else json.dumps(
                             [f.model_dump(mode="json") for f in review.findings], ensure_ascii=False
                         ),
-                        valid=valid,
+                        valid=isinstance(item, ReviewOutput),
                         invalid_reason=None if isinstance(item, ReviewOutput) else item.reason,
                         is_fake=result.is_fake,
                         adapter=result.adapter,
@@ -691,7 +756,7 @@ class TaskRunner:
                 )
             # AC-07.5: 교차 모델 여부를 기록한다. 어댑터(공급자)가 다르면 교차 모델이다.
             # Codex는 모델 이름을 내지 않으므로 공급자 단위로 판정한다.
-            adapters = {r.value: res.adapter for r, res, _aid in outcomes}
+            adapters = {r.value: res.adapter for r, res, _aid, _t in outcomes}
             s.add(
                 Event(
                     run_id=run_id,
@@ -701,14 +766,15 @@ class TaskRunner:
                         {
                             "sha": sha,
                             "adapters": adapters,
-                            "models": {r.value: res.model for r, res, _aid in outcomes},
+                            "models": {r.value: res.model for r, res, _aid, _t in outcomes},
                             "cross_model": len(set(adapters.values())) > 1,
+                            "reviewer_retries": len(records),
                         },
                         ensure_ascii=False,
                     ),
                 )
             )
-        any_fake = any(result.is_fake for _role, result, _aid in outcomes)
+        any_fake = any(result.is_fake for _role, result, _aid, _t in outcomes)
         return evaluate_reviews(parsed), env_error, any_fake
 
     async def _validate(
@@ -718,7 +784,10 @@ class TaskRunner:
 
         작업 공간이 있으면 스냅샷 SHA를 풀어 낸 복사본에서 검사한다.
         """
-        log_dir = self._config.evidence_dir / ctx.key / f"{run_id}-{sha[:12]}"
+        # 같은 SHA를 다시 검사해도 이전 로그를 덮지 않는다 (M3 리뷰 지적)
+        log_dir = (
+            self._config.evidence_dir / ctx.key / f"{run_id}-{sha[:12]}-{uuid.uuid4().hex[:8]}"
+        )
         results = await run_checks(self._config.checks, cwd or self._config.workdir, log_dir)
         with self._sf.begin() as s:
             baseline_id = s.get_one(Task, ctx.task_id).baseline_id
@@ -806,6 +875,7 @@ class TaskRunner:
             apply_event(s, run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
             task = s.get_one(Task, ctx.task_id)
             task.verified_sha = sha
+            task.last_feedback_json = None
             for req_id in s.scalars(
                 select(TaskRequirement.requirement_id).where(TaskRequirement.task_id == ctx.task_id)
             ):
@@ -858,6 +928,14 @@ class TaskRunner:
             "commit_sha": sha,
         }
         return json.dumps(body, ensure_ascii=False, indent=2)
+
+
+def _mark_attempt_invalid(session: Session, attempt_id: int, reason: str) -> None:
+    """프로세스는 끝났지만 출력이 계약과 맞지 않는 attempt를 실패로 기록한다 (AC-05.2)."""
+    attempt = session.get(Attempt, attempt_id)
+    if attempt is not None and attempt.status == "succeeded":
+        attempt.status = "failed"
+        attempt.error = f"출력 검증 실패: {reason}"[:1000]
 
 
 def apply_event(

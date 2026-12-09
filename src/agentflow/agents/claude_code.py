@@ -34,6 +34,7 @@ from agentflow.domain.models import AgentRequest, AgentResult, AgentResultStatus
 _BLOCKED_HINTS = re.compile(
     r"(?i)(usage limit|rate limit|limit reached|quota|credit balance|"
     r"not logged in|please run .*login|authenticat|unauthori[sz]ed|forbidden|\b401\b|\b403\b|"
+    r"\b429\b|"
     r"oauth token|expired)"
 )
 

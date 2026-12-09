@@ -12,6 +12,7 @@ from agentflow.persistence.db import make_engine, make_session_factory
 
 class HangingAdapter:
     name = "fake"
+    is_fake_adapter = True
 
     async def run(self, request: AgentRequest) -> AgentResult:
         await asyncio.sleep(3600)

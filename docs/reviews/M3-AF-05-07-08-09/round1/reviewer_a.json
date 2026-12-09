@@ -1,0 +1,149 @@
+{
+  "_meta": {
+    "commit_sha": "d34a1df37a356fb62cd82d1fb39c346c429d9856",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 25,
+    "duration_ms": 152743,
+    "estimated_list_cost_usd": 1.173229,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-05-07-08-09",
+    "commit_sha": "d34a1df37a356fb62cd82d1fb39c346c429d9856",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 306,
+        "description": "AC-07.4 says a review is invalid if the workspace changes during the review. Today the runner only overrides the in-memory GateDecision. `_review()` (runner.py:672-690) has already committed both Review rows with `valid=True` and `invalid_reason=None`, and nothing updates them afterwards. Any report, API or audit that reads the Review table will show a review that was taken over a tampered copy as valid. The test only asserts the event reason and the final task status. It never checks the stored Review.valid value.",
+        "evidence": "runner.py:306-312 replaces only `decision`. Review(valid=valid) is written at runner.py:672-690 before the tree_hash comparison. tests/integration/test_review_v2_round2_fixes.py:226-247 does not assert Review.valid.",
+        "suggested_test": "In test_reviewer_writing_to_snapshot_copy_invalidates_review, assert that the first-round Review rows for that SHA have valid=False and an invalid_reason containing '복사본 변경'. Alternatively, run the tree_hash comparison inside the transaction in _review before the rows are persisted.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 64,
+        "description": "Missing tools are only classified as `tool_missing` when the executable itself is absent (FileNotFoundError). The standard check set runs tools as `python -m <tool>` (checks.py:105-116), so when the interpreter exists but the module is not installed, Python exits 1 with 'No module named X'. That is treated as an ordinary check failure. The gate does fail, so AC-08.3 is met literally. However, the runner (runner.py:740-752) turns it into a GATE_FAILED code defect, not env_error, and sends it back to the implementer as feedback. The implementer is then re-run up to max_fix_retries times at real cost. The task finally ends BLOCKED with the misleading reason '수정 재시도 한도 초과' instead of '필수 검사 도구 없음'. `_tool_version` also stores the error line '...No module named pytest' as tool_version, which is incorrect evidence.",
+        "evidence": "test_quality_gate_fixtures.py:79-94 only checks that the result is not passed. It does not check tool_missing. runner.py:740 branches only on tool_missing.",
+        "suggested_test": "Run TaskRunner with python_quality_checks('/usr/bin/python3.12') (no tools installed) and assert the task is BLOCKED on the first gate, blocked_reason contains '도구 없음', and implementer calls == 1.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 69,
+        "description": "On a check timeout, `proc.kill()` kills only the direct child and then calls `await proc.communicate()` with no time limit. Unlike the agent adapters, there is no `start_new_session`/`killpg`. If a grandchild keeps stdout open, `communicate()` waits until that process exits, so the timeout does not work. Examples are the node process started by the `python -m pyright` wrapper and subprocesses started by pytest. Meanwhile the heartbeat keeps running, so orphan recovery never fires and the task can sit in VALIDATING indefinitely. Cancellation (CancelledError) is not handled either, so processes can be left behind.",
+        "evidence": "checks.py:58-73: no start_new_session, plus kill() → communicate(). Compare claude_code.py:129,139-142, which uses killpg.",
+        "suggested_test": "Create a check whose argv starts a grandchild like `python -c \"import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)']); time.sleep(60)\"` with timeout_sec=1. Assert that run_check returns timed_out=True within a few seconds.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 313,
+        "description": "When a reviewer has a run error (ERROR status: timeout, broken JSON, missing structured_output, budget exceeded, etc.), the result becomes an InvalidReview, then CHANGES_REQUESTED, then RETRY_WAIT. That uses up the fix-retry budget and re-runs the implementer with feedback like 'reviewer_a 리뷰를 받지 못함', even though the code has no defect. When the copy is tampered with (runner.py:308-312), feedback=[] and the implementer gets no information at all. As a result, an infrastructure error in the reviewer is recorded as 'retry limit exceeded' (AC-09.3), and the AC-09.1 feedback has no structured content the implementer can act on. AC-05.2 (it does not count as success) is still met.",
+        "evidence": "gate.py:68-76 turns InvalidReview into a HIGH Finding. runner.py:313-318 sends it straight to CHANGES_REQUESTED.",
+        "suggested_test": "Use a script where the reviewer returns ERROR twice and then passes. Assert that implementer re-runs/retry_count are not consumed, or document that the policy is to consume them.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 657,
+        "description": "`asyncio.gather` is called without return_exceptions or cancellation handling. If one reviewer's adapter raises something other than TimeoutError (for example a PermissionError/OSError from create_subprocess_exec, which the adapters only catch as FileNotFoundError, or an error writing the log), the exception propagates. The other reviewer coroutine is not cancelled and keeps running, consuming the external CLI. No Review rows are written, and the Attempt row stays 'running' until orphan recovery. `_call_agent` (runner.py:603-614) also catches only TimeoutError, so the same unhandled path applies to the implementer.",
+        "evidence": "runner.py:603-614 has `except TimeoutError` only. claude_code.py:131 and codex.py:149 catch only FileNotFoundError.",
+        "suggested_test": "Use a FakeAdapter for reviewer_a whose run raises RuntimeError and a slow reviewer_b. Assert that reviewer_b is cancelled or finishes, the attempt ends as failed, and the task moves to BLOCKED or RETRY_WAIT.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 107,
+        "description": "AC-07.2 checks reviewer independence only through the prompt contents. The reviewers' filesystem read access is not isolated. Codex `--sandbox read-only` allows reading the whole filesystem, so it can reach agent log files under log_dir (the other reviewer's stdout from earlier rounds or the same round, e.g. run1-T-001-reviewer_a-*.log), the DB and the evidence directory. The paths are predictable. This channel is not verified, and I am not certain how far each CLI's read scope actually extends (uncertain).",
+        "evidence": "codex.py:104-114 (-C workdir only, read-only sandbox). claude_code.py:258-273 and codex.py:238-255 write logs to predictable paths.",
+        "suggested_test": "Check whether the log_dir/evidence_dir is outside the reviewer's readable scope. If so, record it in an ADR, or move the logs to a location the reviewer process cannot access.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-05",
+        "file": "src/agentflow/agents/claude_code.py",
+        "line": 34,
+        "description": "_BLOCKED_HINTS contains broad words such as 'expired', 'forbidden', '403' and 'authenticat'. When the JSON envelope is not parsed (line 164), it also matches against the whole stdout. A transient error, or model text that mentions authentication code, can therefore be classified as BLOCKED and stop the task without a retry. This leans toward the safe side (no infinite retries), but the false-positive rate is unknown. In the other direction, rate-limit messages in unverified formats become ERROR and are retried up to 3 times, so they are bounded.",
+        "evidence": "claude_code.py:34-38, 164, 188-189",
+        "suggested_test": "Add a negative classification test using an error_max_turns envelope whose result text contains 'token expired'.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-05",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 194,
+        "description": "Any JSONL event with `type == \"error\"` marks the whole run as failed, even when exit code is 0 and a final message exists. If Codex emits an error event for a transient condition such as a stream reconnect attempt and then succeeds, a valid review is thrown away (uncertain: I have not confirmed whether the real CLI emits error events for transient retries).",
+        "evidence": "codex.py:194-205",
+        "suggested_test": "Add a fake_codex scenario that emits an error event, then turn.completed and writes a final message, and pin the intended behavior.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-05",
+        "file": "src/agentflow/agents/redact.py",
+        "line": 34,
+        "description": "bounded() limits by characters, not bytes, so the '64KB' limit can be up to about 4x larger for multi-byte text. The adapters also read stdout/stderr into memory with no limit through communicate() (claude_code.py:136, codex.py:153). Saved logs are bounded, but memory is not.",
+        "evidence": "redact.py:34-38",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-05",
+        "file": "tests/unit/test_claude_adapter.py",
+        "line": 187,
+        "description": "The AC-05.1 shared contract test (test_shared_contract) only covers the valid/invalid schema cases. Blocked classification, CLI missing, timeout behavior and is_fake are tested separately per adapter, so the three adapters do not run the same contract suite for these. FakeAdapter is not tested against the timeout or missing-CLI contract at all.",
+        "evidence": "test_claude_adapter.py:187-211",
+        "suggested_test": "Add missing-CLI and auth-failure cases to the parametrized contract suite for all three adapters.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/git/repo.py",
+        "line": 408,
+        "description": "tree_hash does not include file permission bits (mode), so a reviewer chmod-ing a file in the copy is not detected. Because the two reviewers run in parallel on the same copy (runner.py:301-303), when a change is detected it cannot be attributed to one reviewer and both reviews are invalidated together. That is conservative, but it does not match the per-review invalidation wording.",
+        "evidence": "repo.py:408-419",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 157,
+        "description": "The test for whether an adapter is real or fake depends only on the name string `a.name != \"fake\"`. A real adapter configured with name='fake' would bypass the workspace isolation requirement. A safer check would rely on the adapter type or an explicit is_fake attribute.",
+        "evidence": "runner.py:157-160, fake.py:38",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

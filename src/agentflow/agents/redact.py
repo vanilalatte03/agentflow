@@ -14,6 +14,14 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "[REDACTED:github_token]"),
     (re.compile(r"AKIA[0-9A-Z]{16}"), "[REDACTED:aws_key]"),
     (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"), r"\1[REDACTED]"),
+    # JSON 필드: "api_key": "...", "access_token": "..." 등 (M3 리뷰 지적)
+    (
+        re.compile(
+            r'(?i)("[^"\n]*(?:api[_-]?key|token|secret|password|passwd|authorization|cookie)'
+            r'[^"\n]*"\s*:\s*")[^"\n]{4,}(")'
+        ),
+        r"\1[REDACTED]\2",
+    ),
     (
         re.compile(r"(?i)\b(api[_-]?key|token|secret|password|passwd)(\s*[=:]\s*)[^\s\"']{6,}"),
         r"\1\2[REDACTED]",

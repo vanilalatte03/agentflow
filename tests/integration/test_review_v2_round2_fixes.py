@@ -22,7 +22,7 @@ from agentflow.orchestration import planning
 from agentflow.orchestration.planning import create_baseline
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner, invalidate_task
 from agentflow.persistence.db import SchemaMismatchError, init_db, make_engine
-from agentflow.persistence.schema import Event, Requirement, Task
+from agentflow.persistence.schema import Event, Requirement, Review, Task
 from agentflow.testing.factories import create_project_unchecked
 from agentflow.testing.sample_repo import ALLOWED_PATHS, hook_marker, make_sample_repo
 from conftest import PASSING_CHECK, implementer_ok, requirement_specs, review, seed
@@ -226,7 +226,8 @@ def test_failed_worktree_add_leaves_no_stale_meta(repo: Path, manager: WorktreeM
 async def test_reviewer_writing_to_snapshot_copy_invalidates_review(
     sf: sessionmaker[Session], tmp_path: Path, repo: Path, manager: WorktreeManager
 ) -> None:
-    """AC-07.4 일부: 리뷰 중 복사본이 바뀌면 그 리뷰 결과로 통과시키지 않는다."""
+    """AC-07.4: 리뷰 중 복사본이 바뀌면 그 리뷰는 무효로 기록되고, 리뷰어만 새 복사본에서
+    다시 실행한다. 구현 에이전트의 재시도 예산은 쓰지 않는다 (M3 리뷰 지적 반영)."""
     pid = seed_sample(sf, repo)
 
     def tampering_review(req: AgentRequest) -> FakeReply:
@@ -238,12 +239,39 @@ async def test_reviewer_writing_to_snapshot_copy_invalidates_review(
     await make_runner(sf, tmp_path, manager, fake).run_project(pid)
     with sf() as s:
         task = s.scalars(select(Task)).one()
+        a_reviews = list(
+            s.scalars(select(Review).where(Review.role == "reviewer_a").order_by(Review.id))
+        )
+        recorded = s.scalars(select(Event).where(Event.event_type == "reviews_recorded")).one()
+    assert [r.valid for r in a_reviews] == [False, True]
+    assert a_reviews[0].invalid_reason is not None
+    assert "복사본 변경 감지" in a_reviews[0].invalid_reason
+    assert json.loads(recorded.payload_json)["reviewer_retries"] == 1
+    assert (task.status, task.retry_count) == ("verified", 0)
+    assert fake.calls(IMPL) == 1
+
+
+async def test_reviewer_tampering_twice_requests_changes(
+    sf: sessionmaker[Session], tmp_path: Path, repo: Path, manager: WorktreeManager
+) -> None:
+    """같은 리뷰어가 다시 실행해도 복사본을 바꾸면 그 리뷰는 무효이고 통과하지 않는다."""
+    pid = seed_sample(sf, repo)
+
+    def tampering_review(req: AgentRequest) -> FakeReply:
+        assert req.workdir is not None
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 리뷰어가 바꿈\n")
+        return review()(req)
+
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [tampering_review, tampering_review,
+                                                        review()], B: [review()]})  # fmt: skip
+    await make_runner(sf, tmp_path, manager, fake).run_project(pid)
+    with sf() as s:
         reasons = [
             json.loads(e.payload_json).get("reasons")
             for e in s.scalars(select(Event).where(Event.event_type == "task_changes_requested"))
         ]
+        task = s.scalars(select(Task)).one()
     assert reasons and "복사본 변경 감지" in reasons[0][0]
-    assert task.status == "verified"  # 다음 회차(정상 리뷰)에서 통과
     assert task.retry_count == 1
 
 

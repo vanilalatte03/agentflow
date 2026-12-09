@@ -233,7 +233,11 @@ async def test_invalid_review_never_passes(
     assert get_task(sf, tid).status == "blocked"
     assert "verified" not in task_events(sf, tid)
     with sf() as s:
-        a_review = s.scalars(select(Review).where(Review.role == "reviewer_a")).one()
+        # 리뷰어 실행 오류나 무효 출력은 리뷰어만 한 번 더 시도한다 (구현 예산 미소모).
+        a_reviews = list(
+            s.scalars(select(Review).where(Review.role == "reviewer_a").order_by(Review.id))
+        )
+        a_review = a_reviews[-1]
     assert not a_review.valid
     assert a_review.invalid_reason is not None and reason_part in a_review.invalid_reason
 
