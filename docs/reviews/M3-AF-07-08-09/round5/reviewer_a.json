@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "bf40f02834fe2f707d424524d8c56066ee6d73f9",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 30,
+    "duration_ms": 191872,
+    "estimated_list_cost_usd": 1.4935444000000002,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "bf40f02834fe2f707d424524d8c56066ee6d73f9",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 162,
+        "description": "The K24 fix (\"required check names accept only the standard command\") can still be bypassed through the interpreter path. is_standard_tool_check() builds the canonical form from python_quality_checks(spec.argv[0]), so whatever is in argv[0] becomes the reference. With python_quality_checks(\"/bin/echo\"), all four checks pass the TaskRunner constructor checks (runner.py:183-202). Each check then runs echo, which exits 0, so passed=True and module_missing=False (checks.py:102-103). The version command echo \"-I -m pytest --version\" also exits 0 with non-empty output, so a version string is recorded (checks.py:136-139). The result is that the gate passes and leaves exit-code and version evidence without running any tool. A relative path such as ./.venv/bin/python has a similar problem: it resolves inside the snapshot copy (cwd), which the implementer can control. This needs operator misconfiguration, so it is not an acceptance-criteria violation, but it means the K24 \"resolved\" status is not fully true.",
+        "evidence": "checks.py:170 `canon = {c.name: c for c in python_quality_checks(spec.argv[0])}.get(spec.name)`; runner.py:196-202 only checks for a spoofed command, not the interpreter",
+        "suggested_test": "Assert that TaskRunner(..., RunnerConfig(checks=python_quality_checks('/bin/echo'), workspace=...)) raises ValueError, or that the gate does not pass. Checking that the interpreter is an absolute path that is actually Python (for example, that `-c 'import sys;print(sys.implementation.name)'` prints cpython) would block this.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/git/repo.py",
+        "line": 354,
+        "description": "Check copies are created under <workspace root>/exports/..., and Ruff and pytest search ancestor directories for configuration. If the target repository has no [tool.ruff] or [tool.pytest.ini_options], those tools use a pyproject.toml outside the snapshot SHA. In the real run (scripts/m3_real_run.py:106,136) the workspace was under ROOT/runtime/..., and the sample repository had no pyproject (sample_repo.py), so AgentFlow's own pyproject.toml likely applied to the gate: Ruff rules and per-file-ignores, and pytest addopts \"-m 'not real_cli'\" (pyproject.toml:31-50). This contradicts the intent stated in runner.py:960-962 that each result is about the content of that SHA. Also, _tamper_guard (runner.py:426-442) does not watch the workspace root or its ancestors. Code run by pytest in one round can therefore write <root>/pyproject.toml (for example, an exclude-everything [tool.ruff]) and weaken the next round's static checks without detection. This is the same OS-isolation axis as K25, but it is a concrete path that does not involve the home directory. I am not sure whether Pyright also searches ancestors.",
+        "evidence": "repo.py:354 `dest = self.root / \"exports\" / ...`; pyproject.toml:38 `addopts = \"-m 'not real_cli'\"`, :40 `[tool.ruff]`; m3_real_run.py:136 `WorktreeManager(repo, work / \"worktrees\")` (work = ROOT/runtime/...)",
+        "suggested_test": "Put a pyproject.toml with [tool.ruff] exclude=['*'] at the workspace root, then confirm that the ruff check still fails on a lint-failing snapshot. Fix options: pass explicit isolation options (ruff --isolated, pytest -c /dev/null or --rootdir=<copy>, pyright -p <copy>), or create copies in a temporary directory with no config in its ancestors.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/git/repo.py",
+        "line": 44,
+        "description": "ALWAYS_FORBIDDEN blocks gate tool config files (pyproject, ruff.toml, pyrightconfig, .bandit, conftest), but inline suppressions in source files are not blocked or recorded at all: `# noqa`, `# ruff: noqa` (file level), `# nosec`, `# type: ignore`, `# pyright: ignore`, `# pyright: basic`. The implementer can add one line of `# ruff: noqa` / `# pyright: basic` to a file under allowed paths and neutralize Ruff, Pyright, and Bandit. Unlike K26 (exit-code forgery), this is a gap that can be detected statically. Reviewers may catch it, but the automated gate (AF-08) cannot.",
+        "evidence": "repo.py:39-47 lists only file paths. runner.py:528 disallowed_paths does not inspect content",
+        "suggested_test": "If a diff adds suppression comments (noqa, nosec, type: ignore, pyright:), check that a check:suppressions verification fails or the snapshot is rejected.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 107,
+        "description": "AC-07.2 is met at the level of prompt input (test_m3_cross_review_fixes.py:202-237), but at runtime reviewers can still read each other's results. Codex `--sandbox read-only` blocks writes but allows reading the whole file system. Agent logs are in a shared log_dir (m3_real_run.py:126-129, work/agent-logs, sibling of worktrees), and the full stdout of every reviewer is written there (claude_code.py:259-274). A reviewer's second-round retry (runner.py:816-857) starts after the other reviewer may already have finished, so it can read that reviewer's same-round result. The DB (work/agentflow.db) is in the same place too. This is already recorded as K23, but the code still uses one shared log_dir for every role, so the independence evidence only covers prompts.",
+        "evidence": "m3_real_run.py:126-129 `logs = work / \"agent-logs\"` shared by both adapters; codex.py:107 `--sandbox read-only`",
+        "suggested_test": "Assert that each reviewer's log_dir and the DB path are outside the read paths the other reviewer can reach, or keep logs in a temporary location until both reviews finish and only then move them into place.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 349,
+        "description": "Of the exceptions _review() can raise, only WorkspaceTamperedError and GitError are handled with except*. Other exceptions (for example, a DB error when saving the Review/Event rows at runner.py:868-942, or an OSError from _write_log in run_checks) escape run_task as an ExceptionGroup or plain exception, so the task stays in REVIEWING/VALIDATING and the run loop dies. Orphan recovery (recover_orphans) runs on the next run_project, but in the current run the blocking reason is not recorded.",
+        "evidence": "runner.py:348-355 handles only those two exception types; checks.py:57-61 _write_log does not catch OSError",
+        "suggested_test": "Make the Review save raise OperationalError, then check that the task ends in BLOCKED (with a reason) or is recovered in the same run.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/claude_code.py",
+        "line": 184,
+        "description": "The model ID is taken from the first key of modelUsage. If a Claude run calls more than one model (for example, a helper model as well as the main one), a model that is not the main model could be recorded. The \"model\" cross-model decision (runner.py:921-922) could then be wrong. The real-run log has only one model key, so this is not confirmed to happen; I am not sure.",
+        "evidence": "claude_code.py:184 `model = str(next(iter(...model_usage)))`",
+        "suggested_test": "With two keys in modelUsage, check that the model with the most output tokens is chosen, or that all models are recorded.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
