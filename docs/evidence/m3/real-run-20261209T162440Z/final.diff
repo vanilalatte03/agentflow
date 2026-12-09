@@ -1,0 +1,106 @@
+diff --git a/tests/unit/test_slug.py b/tests/unit/test_slug.py
+new file mode 100644
+index 0000000..63690c5
+--- /dev/null
++++ b/tests/unit/test_slug.py
+@@ -0,0 +1,74 @@
++import pytest
++
++from textkit.slug import slugify
++
++
++def test_basic() -> None:
++    """AC-S01.1, AC-S01.3: 기본 변환."""
++    assert slugify("Hello World") == "hello-world"
++
++
++def test_uppercase_to_lowercase() -> None:
++    """AC-S01.1: 영문 대문자는 소문자로 바꾼다."""
++    assert slugify("ABCxyz") == "abcxyz"
++    assert slugify("AgentFlow v2") == "agentflow-v2"
++
++
++def test_hangul_digits_letters_kept() -> None:
++    """AC-S01.2: 한글 음절, 숫자, 영문자는 그대로 둔다."""
++    assert slugify("가힣abc123") == "가힣abc123"
++    assert slugify("한글 제목 테스트") == "한글-제목-테스트"
++
++
++@pytest.mark.parametrize(
++    ("text", "expected"),
++    [
++        ("a١２b", "a١２b"),  # 아라비아-인도 숫자, 전각 숫자
++        ("٠١٢٣", "٠١٢٣"),
++        ("１２３", "１２３"),
++        ("०१२", "०१२"),  # 데바나가리 숫자
++        ("제목 ２ 편", "제목-２-편"),
++    ],
++)
++def test_non_ascii_decimal_digits_kept(text: str, expected: str) -> None:
++    """AC-S01.2: 숫자는 ASCII에 한정하지 않고 유니코드 십진 숫자를 그대로 둔다."""
++    assert slugify(text) == expected
++
++
++def test_hangul_jamo_is_not_kept() -> None:
++    """AC-S01.2/AC-S01.3: 가~힣 범위 밖의 자모는 구분자로 취급한다."""
++    assert slugify("ㄱㄴ가") == "가"
++
++
++@pytest.mark.parametrize(
++    ("text", "expected"),
++    [
++        ("a_b.c", "a-b-c"),
++        ("숏폼 #1 -- 하이라이트", "숏폼-1-하이라이트"),
++        ("a  !!  b", "a-b"),
++        ("a\t\nb", "a-b"),
++    ],
++)
++def test_separator_runs_collapse(text: str, expected: str) -> None:
++    """AC-S01.3: 그 밖의 문자 연속은 하이픈 하나로 바꾼다."""
++    assert slugify(text) == expected
++
++
++@pytest.mark.parametrize(
++    ("text", "expected"),
++    [
++        ("  Hello,   World!!  ", "hello-world"),
++        ("-abc-", "abc"),
++        ("!!한글", "한글"),
++        ("한글??", "한글"),
++    ],
++)
++def test_leading_trailing_hyphens_removed(text: str, expected: str) -> None:
++    """AC-S01.4: 결과의 앞뒤 하이픈은 제거한다."""
++    assert slugify(text) == expected
++
++
++@pytest.mark.parametrize("text", ["", "---", "!@#", "   ", "ㅋㅋㅋ"])
++def test_empty_when_nothing_remains(text: str) -> None:
++    """AC-S01.5: 남는 문자가 없으면 빈 문자열을 돌려준다."""
++    assert slugify(text) == ""
+diff --git a/textkit/slug.py b/textkit/slug.py
+index 6493995..96bc067 100644
+--- a/textkit/slug.py
++++ b/textkit/slug.py
+@@ -1,5 +1,20 @@
+ """URL용 slug 생성."""
+ 
++import re
++
++# 숫자는 ASCII로 한정하지 않는다. str 패턴의 `\d`는 유니코드 십진 숫자(Nd)
++# 전체와 일치한다(아라비아-인도 숫자 "١", 전각 숫자 "２" 등). re.ASCII를 켜면 안 된다.
++_SEPARATOR_RUN = re.compile(r"[^\dA-Za-z가-힣]+")
++
+ 
+ def slugify(text: str) -> str:
+-    raise NotImplementedError
++    """text를 URL용 slug로 바꾼다 (S-01).
++
++    - 영문 대문자는 소문자로 바꾼다 (AC-S01.1).
++    - 한글 음절(가~힣), 숫자, 영문자는 그대로 둔다 (AC-S01.2).
++      숫자는 유니코드 십진 숫자(일반 범주 Nd) 전체를 뜻한다.
++    - 그 밖의 문자가 하나 이상 이어지면 하이픈 하나로 바꾼다 (AC-S01.3).
++    - 결과의 앞뒤 하이픈은 제거한다 (AC-S01.4).
++    - 남는 문자가 없으면 빈 문자열을 돌려준다 (AC-S01.5).
++    """
++    return _SEPARATOR_RUN.sub("-", text).strip("-").lower()
