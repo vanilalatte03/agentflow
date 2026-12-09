@@ -506,17 +506,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "R3 출력 문구로 도구 없음 판정",
     ),
     # M3 교차 모델 리뷰 4회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round4)
+    # "변조 호출 즉시 무효 기록"은 6회차 수정 뒤 중복이 되어 코드와 변형을 함께 지웠다
     (
         REPO,
         '    "**/conftest.py", "**/pyproject.toml", ',
         '    "**/pyproject.toml", ',
         "R4 conftest 쓰기 허용",
-    ),
-    (
-        RUNNER,
-        "                        _mark_attempt_invalid(s, attempt_id, tampered)",
-        "                        pass",
-        "R4 변조 호출 즉시 무효 기록 제거",
     ),
     (
         RUNNER,

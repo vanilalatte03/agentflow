@@ -905,11 +905,6 @@ class TaskRunner:
                     if copy_dir is not None:
                         await asyncio.to_thread(shutil.rmtree, copy_dir, True)
                 tampered = "리뷰 중 스냅샷 복사본 변경 감지 (AC-07.4)" if changed else None
-                if tampered is not None:
-                    # 재시도 준비가 실패해 기록 단계에 못 가도 이 호출이 성공으로 남지 않게
-                    # 감지 즉시 무효로 적는다 (4회차 B)
-                    with self._sf.begin() as s:
-                        _mark_attempt_invalid(s, attempt_id, tampered)
                 # 출력 형식 오류나 신원 불일치도 리뷰어의 실패다. 리뷰어만 다시 실행한다 (4회차 A)
                 bad_output = (
                     result.status is AgentResultStatus.COMPLETED
