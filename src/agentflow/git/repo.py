@@ -49,12 +49,25 @@ class DirtyRepositoryError(GitError):
     """사용자 저장소에 커밋되지 않은 변경이 있음. 작업을 차단한다 (AC-06.2)."""
 
 
+# git이 다른 저장소를 보게 만드는 환경 변수. 물려받지 않는다 (K14).
+_GIT_LOCATION_VARS = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+    "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH",
+})  # fmt: skip
+
+# 모든 git 호출에 덮어쓰는 설정. 저장소 설정으로 명령을 실행시키는 경로를 끊는다.
+# core.fsmonitor: 설정만 심으면 평범한 git status가 그 명령을 실행한다 (2026-12-09 재현, K10).
+_SAFE_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+
+
 def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
     """AgentFlow의 모든 git 호출. 저장소 hook을 실행하지 않는다 (worktree add의 post-checkout 포함).
 
     저장소 내용과 hook은 신뢰할 수 없는 입력이다 (v2 리뷰 2회차 지적).
     """
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    env.update({"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
     try:
         proc = _run(args, cwd, env)
     except (subprocess.SubprocessError, OSError) as exc:
@@ -68,7 +81,7 @@ def run_git(args: Sequence[str], cwd: Path, *, check: bool = True) -> str:
 
 def _run(args: Sequence[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(  # noqa: S603  # nosec B603
-        [GIT, "-c", "core.hooksPath=/dev/null", *args],
+        [GIT, *_SAFE_CONFIG, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
@@ -175,6 +188,33 @@ class WorktreeManager:
         if self.root == self.repo or self.root.is_relative_to(self.repo):
             # 작업 공간을 사용자 저장소 안에 두면 사용자 작업 트리를 오염시킨다 (v2 리뷰 3회차)
             raise GitError(f"작업 공간 루트는 대상 저장소 밖이어야 함: {self.root}")
+        # 공유 .git 디렉터리. 에이전트가 손대기 전에 한 번만 구한다.
+        common = run_git(["rev-parse", "--git-common-dir"], self.repo).strip()
+        self.common_dir = (self.repo / common).resolve()
+
+    def integrity_fingerprint(self, wt: Worktree) -> str:
+        """공유 .git과 worktree의 .git 포인터 파일의 내용 지문 (K10).
+
+        git을 부르지 않고 파이썬 파일 읽기로만 계산한다. 에이전트 호출 뒤 git을 한 번이라도
+        부르기 전에 비교해야, 에이전트가 심은 설정(core.fsmonitor, filter, hooks)이 실행될
+        기회가 없다. objects/와 logs/는 제외한다 (내용 추가만 하고 실행 경로가 아니다).
+        포함: config, hooks, info(attributes, exclude), refs, packed-refs, HEAD, index,
+        worktrees/*/ (config.worktree, gitdir, HEAD, index).
+        """
+        h = hashlib.sha256()
+        skip_top = {"objects", "logs"}
+        for p in sorted(self.common_dir.rglob("*")):
+            rel = p.relative_to(self.common_dir)
+            if rel.parts[0] in skip_top or "logs" in rel.parts[1:]:
+                continue
+            h.update(str(rel).encode() + b"\0")
+            if p.is_symlink():
+                h.update(b"L" + os.readlink(p).encode())
+            elif p.is_file():
+                h.update(hashlib.sha256(p.read_bytes()).digest())
+        pointer = wt.path / ".git"
+        h.update(b"POINTER" + (pointer.read_bytes() if pointer.is_file() else b"<missing>"))
+        return h.hexdigest()
 
     def prepare(self, task_key: str, baseline_version: int) -> Worktree:
         """작업 worktree를 만든다. 이미 있으면 재사용한다 (재시도는 이전 변경 위에서 이어간다).

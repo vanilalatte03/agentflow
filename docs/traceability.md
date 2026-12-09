@@ -73,14 +73,14 @@ AC별 주요 테스트:
 
 | # | 내용 | 출처 | 계획 |
 |---|---|---|---|
-| **K10** | **구현 에이전트가 공유 `.git/config`에 `core.fsmonitor` 등을 쓰면 AgentFlow의 다음 git 호출에서 그 명령이 실행될 수 있음. 다른 브랜치 이동, `.git/hooks` 쓰기도 감지하지 못함** | v2 5회차 A (medium) | **다음 작업 최우선**: git 호출에 위험 설정 무력화(`core.fsmonitor=false` 등), 공통 `.git` 전후 비교 |
+| K10 | 구현 에이전트가 공유 `.git`에 쓰면 AgentFlow의 git 호출로 명령 실행 가능 | v2 5회차 A (medium) | **해소 (2026-12-09)**: ADR-0009 추가 결정, 재리뷰 기록 3 |
 | K11 | 선행 무효화로 pending이 될 때 재시도 예산 초기화가 경로마다 다름 (invalidate_task는 초기화, 실행 루프 경로는 유지) | v2 5회차 A, B (medium) | 다음 작업: 모든 경로에서 같은 규칙 |
 | K8 | 프로세스가 죽어 중간 상태에 남은 작업 (무효화 후에도 pending이 안 됨) | v2 3~5회차 | M4 (AF-10 lease 복구) |
 | K3 | 통합 뒤 기록 직전 무효화 시 통합 마커 잔존, 읽기 일관성, `database is locked`가 500 | v2 2~5회차 | M4 (AF-12, 동시성) |
 | K9 | linked worktree나 submodule 경로로 같은 저장소 중복 등록 | v2 3회차 B | M5 전 |
-| K12 | 작업 키가 git 브랜치 이름 규칙(`x.lock`, 끝의 `.`)을 어기면 worktree 생성에서 blocked | v2 5회차 A | 다음 작업 (`git check-ref-format`) |
+| K12 | 작업 키가 git 브랜치 이름 규칙을 어김 | v2 5회차 A | **해소**: `.lock`, 끝의 `.` 거절 |
 | K13 | draft 요구사항 수정 후 source_hash 재계산, 이력 없음 | v2 5회차 A | M5 |
-| K14 | `run_git`이 GIT_DIR 등 환경 변수를 물려받음 | v2 5회차 B | 다음 작업 (환경 변수 정리) |
+| K14 | `run_git`이 GIT_DIR 등 환경 변수를 물려받음 | v2 5회차 B | **해소**: 위치 관련 환경 변수 제거 |
 | K15 | 요구사항 id 열 변경이 트리거에 빠짐, 무효화 시 전체 의존성 조회 | v2 5회차 B | 다음 작업 |
 | K6 | 작업 완료율에 Fake 작업 포함 | M1 | M5 |
 

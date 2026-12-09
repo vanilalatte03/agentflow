@@ -76,7 +76,11 @@ def validate_plan(tasks: Sequence[TaskSpec], requirement_ids: Iterable[str]) -> 
     known_reqs = set(requirement_ids)
     keys = [t.key for t in tasks]
     for key in keys:
-        if not _KEY.fullmatch(key) or ".." in key:
+        if (
+            not _KEY.fullmatch(key)
+            or ".." in key
+            or key.endswith((".", ".lock"))  # git 브랜치 이름 규칙 (K12)
+        ):
             raise PlanValidationError(
                 f"작업 키 형식 오류: {key!r} (영문, 숫자, '.', '_', '-'만, 64자 이하)"
             )

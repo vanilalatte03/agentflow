@@ -214,6 +214,7 @@ class TaskRunner:
                 return self._block(run_id, task_id, f"작업 공간 준비 실패: {exc}")
             workdir = str(wt.path) if wt else None
             user_before = self._user_repo_state()
+            git_before = self._integrity(wt)
             impl_result, _ = await self._call_agent(
                 run_id,
                 ctx,
@@ -221,6 +222,12 @@ class TaskRunner:
                 self._implementer_prompt(ctx, feedback),
                 workdir=workdir,
             )
+            if git_before is not None and self._integrity(wt) != git_before:
+                # 공유 .git(config, hooks, refs 등)이 바뀌었다. 심어진 설정이 실행되지 않도록
+                # git을 한 번도 부르지 않고 차단한다. 되돌리지도 않는다 (사람 확인 필요, K10).
+                return self._block(
+                    run_id, task_id, "구현 에이전트 실행 중 공유 .git 변경 감지 (보안, K10)"
+                )
             if user_before is not None and self._user_repo_state() != user_before:
                 # 에이전트가 작업 공간 밖(사용자 저장소)을 바꿨거나 사용자가 동시에 작업했다.
                 # 어느 쪽이든 사용자 파일을 되돌리지 않고 사람에게 넘긴다 (AC-06.2).
@@ -301,6 +308,11 @@ class TaskRunner:
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
                 continue
             return self._mark_verified(run_id, ctx, sha, is_fake)
+
+    def _integrity(self, wt: Worktree | None) -> str | None:
+        if self._config.workspace is None or wt is None:
+            return None
+        return self._config.workspace.integrity_fingerprint(wt)
 
     def _user_repo_state(self) -> tuple[str, str] | None:
         if self._config.workspace is None:

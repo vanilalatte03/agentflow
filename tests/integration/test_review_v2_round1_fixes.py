@@ -76,12 +76,15 @@ async def test_runner_rejects_renamed_acceptance_test(
 
     def move_acceptance(req: AgentRequest) -> object:
         assert req.workdir is not None
-        run_git(["mv", ACCEPTANCE, "tests/unit/test_moved.py"], Path(req.workdir))
+        # 실제 구현 에이전트는 git을 실행할 수 없고 파일만 옮길 수 있다
+        wd = Path(req.workdir)
+        (wd / ACCEPTANCE).rename(wd / "tests/unit/test_moved.py")
         return writes(GOOD_IMPL)(req)
 
     def restore(req: AgentRequest) -> object:
         assert req.workdir is not None
-        run_git(["mv", "tests/unit/test_moved.py", ACCEPTANCE], Path(req.workdir))
+        wd = Path(req.workdir)
+        (wd / "tests/unit/test_moved.py").rename(wd / ACCEPTANCE)
         return writes(GOOD_IMPL)(req)
 
     fake = FakeAdapter({IMPL: [move_acceptance, restore], A: [review()], B: [review()]})  # type: ignore[list-item]

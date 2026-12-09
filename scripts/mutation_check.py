@@ -114,8 +114,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         "src/agentflow/git/repo.py",
-        '[GIT, "-c", "core.hooksPath=/dev/null", *args]',
-        "[GIT, *args]",
+        '_SAFE_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]',
+        '_SAFE_CONFIG = ["-c", "core.fsmonitor=false"]',
         "저장소 hook 실행 허용",
     ),
     (
@@ -225,6 +225,25 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        if real and config.workspace is None and not config.allow_unisolated:",
         "        if False:",
         "격리 없는 실제 어댑터 허용",
+    ),
+    # K10, K14
+    (
+        "src/agentflow/git/repo.py",
+        '_SAFE_CONFIG = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]',
+        '_SAFE_CONFIG = ["-c", "core.hooksPath=/dev/null"]',
+        "fsmonitor 설정 실행 허용",
+    ),
+    (
+        "src/agentflow/git/repo.py",
+        "env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}",
+        "env = dict(os.environ)",
+        "GIT_DIR 등 환경 변수 물려받기",
+    ),
+    (
+        RUNNER,
+        "            if git_before is not None and self._integrity(wt) != git_before:",
+        "            if False:",
+        "공유 .git 변경 무시",
     ),
 ]
 
