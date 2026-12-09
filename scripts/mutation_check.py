@@ -534,8 +534,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (RUNNER, "        if dupes:", "        if False:", "R4 검사 이름 중복 허용"),
     (
         RUNNER,
-        "str(log)))\n                continue",
-        "str(log)))\n                raise",
+        "text, log))\n                continue",
+        "text, log))\n                raise",
         "R4 복사본 실패 시 남은 검사 중단",
     ),
     (
@@ -664,6 +664,38 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                except GitError as exc:\n                    # 이 리뷰어만",
         "                except ZeroDivisionError as exc:\n                    # 이 리뷰어만",
         "R6 복사본 실패로 상대 리뷰 취소",
+    ),
+    # M3 교차 모델 리뷰 7회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round7)
+    (
+        RUNNER,
+        "                not self._halt_on_hold(run_id, project_id)\n",
+        "                True\n",
+        "R7 보안 보류 중 다른 작업 실행",
+    ),
+    (CHECKS, " and (log_dir is None or log_path is not None)", "", "R7 로그 없는 검사 통과"),
+    (
+        CHECKS,
+        "    except OSError:\n        return None\n    return str(path)",
+        "    except ZeroDivisionError:\n        return None\n    return str(path)",
+        "R7 검사 로그 실패로 검증 중단",
+    ),
+    (
+        RUNNER,
+        "                except OSError as exc:\n                    # 로그를 못 써도",
+        "                except ZeroDivisionError as exc:\n                    # 로그를 못 써도",
+        "R7 리뷰 로그 실패로 무효 기록 중단",
+    ),
+    (
+        RUNNER,
+        "self._store_check_results(ctx, sha, is_fake, results)  # 이미 실행한 증거는 남긴다",
+        "pass",
+        "R7 보류 전 검사 증거 버림",
+    ),
+    (
+        RUNNER,
+        "            except Exception as exc:  # 감시 기준을",
+        "            except ZeroDivisionError as exc:  # 감시 기준을",
+        "R7 감시 기준 오류로 죽음",
     ),
 ]
 

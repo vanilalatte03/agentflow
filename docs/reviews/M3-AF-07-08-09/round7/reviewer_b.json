@@ -1,0 +1,85 @@
+{
+  "_meta": {
+    "commit_sha": "1cf1a32ffa6ea29dc5299192e7ea99bbd619ec3b",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 631489,
+      "cached_input_tokens": 537344,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3165,
+      "reasoning_output_tokens": 392
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 82024,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "1cf1a32ffa6ea29dc5299192e7ea99bbd619ec3b",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 246,
+        "description": "공유 .git 변조로 보안 보류가 걸려도 같은 프로젝트의 다른 준비 작업이 사람 확인 전에 Git을 호출할 수 있다.",
+        "evidence": "runner.py:387–391은 리뷰를 무효화하고 해당 작업을 보류한다. 246–247은 run_task의 반환 상태를 무시하고 다음 작업을 고르며, 269–277은 기존 보류를 검사하지 않는다. 다음 작업의 준비 단계는 src/agentflow/git/repo.py:321–331에서 같은 저장소를 대상으로 Git 상태를 조회한다. tests/integration/test_m3_d9_fixes.py:101–121은 단일 작업에서 pytest 검증 행이 없는 것만 확인한다.",
+        "suggested_test": "같은 저장소에 서로 독립적인 READY 작업 두 개를 만들고 첫 작업의 리뷰에서 공유 .git 변경을 감지시킨다. 보류 이후 Git 호출이 없고 사람이 보류를 해제할 때까지 두 번째 작업도 시작되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1119,
+        "description": "수정본의 검사 로그 기록이 실패하면 보안 보류 없이 전체 재검증이 중단된다.",
+        "evidence": "src/agentflow/quality/checks.py:57–61, 95–97의 로그 쓰기에서 발생한 OSError는 runner.py:1118–1122의 finally에서 복사본만 정리한 뒤 전파된다. 이후 도구는 실행되지 않고, 이미 실행한 검사도 1123–1139의 검증 행 저장에 도달하지 못한다.",
+        "suggested_test": "수정 회차의 첫 도구 실행 뒤 로그 쓰기에서만 OSError를 발생시킨다. 나머지 필수 검사와 설정된 E2E가 실행되고, 게이트가 실패하며 기록 오류와 수집 가능한 결과가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-07.4",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 935,
+        "description": "리뷰 복사본 변경을 감지한 뒤 로그 저장이 실패하면 해당 리뷰 호출이 성공 상태로 남을 수 있다.",
+        "evidence": "runner.py:807–811은 완료 응답을 먼저 succeeded로 저장한다. 복사본 변경은 897–918에서 메모리에 기록되며, 무효화는 966–967에서 이뤄진다. 그 전에 935의 로그 저장에서 예외가 발생하면 무효화에 도달하지 못한다. 복사본만 바뀌었으면 385–395의 공유 작업 공간 감시에서도 해당 호출을 무효화하지 않는다. tests/integration/test_m3_d9_fixes.py:406–428은 사용자 저장소까지 변경하는 경우를 다룬다.",
+        "suggested_test": "리뷰어가 자신의 복사본만 수정한 뒤 정상 형식의 응답을 반환하게 하고, 회차 종료 시 로그 쓰기 오류를 주입한다. 변경이 감지된 시도가 무효로 기록되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-08.1",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1102,
+        "description": "검사 도중 보안 보류에 들어가면 이미 끝난 도구의 종료 코드, 버전, 로그 경로가 검증 기록에서 누락된다.",
+        "evidence": "runner.py:1119는 완료된 결과를 메모리에 모으고, 1123–1139는 루프가 끝난 뒤 한 번에 저장한다. 다음 검사 직전의 1102–1105에서 보류를 반환하면 저장을 건너뛴다. tests/integration/test_m3_d9_fixes.py:431–445는 후속 검사의 기록이 없는지를 확인하지만, 이미 실행된 검사의 증거가 남는지는 확인하지 않는다.",
+        "suggested_test": "첫 검사가 완료된 뒤 다음 검사 직전에 보류를 유발한다. 첫 검사의 SHA, 종료 코드, 버전, 로그 경로가 남고 이후에는 Git을 호출하지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-07.2",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 203,
+        "description": "독립성 테스트가 수정 회차에서 리뷰 작업 공간의 파일 본문까지 검사하지 않는다.",
+        "evidence": "203–238의 수정 회차 테스트는 workspace 없이 실행하고 결함 표식을 프롬프트에서만 찾는다. 542–569의 복사본 테스트는 이전 리뷰가 없는 단일 회차에서 두 복사본의 해시와 추적 파일 목록을 비교한다. 두 테스트를 합쳐도 이전 리뷰 결과가 수정 회차에서 양쪽 복사본의 같은 파일에 들어가는 회귀는 잡히지 않는다.",
+        "suggested_test": "실제 Git worktree에서 A/B가 서로 다른 고유 표식을 담은 수정 요청을 낸 뒤 수정 회차를 실행한다. 구현 입력에는 두 표식이 있고, 두 리뷰어의 프롬프트와 복사본 파일 본문에는 표식이 없는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

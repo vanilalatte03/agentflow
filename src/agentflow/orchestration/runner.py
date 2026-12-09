@@ -243,7 +243,13 @@ class TaskRunner:
             refresh_readiness(s, project_id)
         beat = asyncio.create_task(self._heartbeat(run_id))
         try:
-            while (task_id := self._next_ready(project_id)) is not None:
+            # 보안 보류의 원인(공유 .git, 사용자 저장소 변경)은 저장소 전체에 걸친다.
+            # 보류가 하나라도 있으면 다른 작업도 git을 부르지 않게 실행을 멈춘다.
+            # 사람이 풀어야 다시 돈다 (7회차 B)
+            while (
+                not self._halt_on_hold(run_id, project_id)
+                and (task_id := self._next_ready(project_id)) is not None
+            ):
                 await self.run_task(run_id, task_id)
         finally:
             beat.cancel()
@@ -251,6 +257,16 @@ class TaskRunner:
                 await beat
         self._finish_run(run_id, project_id)
         return run_id
+
+    def _halt_on_hold(self, run_id: int, project_id: int) -> bool:
+        with self._sf.begin() as s:
+            held = s.scalars(
+                select(Task.key).where(Task.project_id == project_id, Task.hold_reason.is_not(None))
+            ).all()
+            if held:
+                payload = json.dumps({"tasks": list(held)}, ensure_ascii=False)
+                s.add(Event(run_id=run_id, event_type="run_halted_by_hold", payload_json=payload))
+        return bool(held)
 
     async def _heartbeat(self, run_id: int) -> None:
         """실행이 살아 있음을 기록한다. 에이전트 호출 중에도 이벤트 루프에서 계속 돈다."""
@@ -362,7 +378,10 @@ class TaskRunner:
             # 리뷰는 리뷰어마다 따로 푼 복사본에서, 검사는 또 다른 새 복사본에서 한다.
             # 리뷰어도 외부 프로세스이므로 공유 .git과 사용자 저장소를 리뷰 전후로 본다.
             # 스냅샷 커밋이 refs를 바꿨으므로 기준 지문은 여기서 새로 잡는다 (M3 교차 리뷰 A1).
-            guard = self._tamper_guard(wt)
+            try:
+                guard = self._tamper_guard(wt)
+            except Exception as exc:  # 감시 기준을 못 잡으면 리뷰를 시작하지 않는다 (7회차 A)
+                return self._block(run_id, task_id, f"감시 기준 준비 실패: {type(exc).__name__}")
             review_failure: str | None = None
             hold = False
             review_attempts: list[int] = []
@@ -1036,9 +1055,17 @@ class TaskRunner:
                 if text is None:
                     continue
                 folder = self._config.evidence_dir / ctx.key / "review-logs" / role.value
-                folder.mkdir(parents=True, exist_ok=True)
                 path = folder / f"attempt-{attempt_id}.log"
-                path.write_text(text, encoding="utf-8")
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+                except OSError as exc:
+                    # 로그를 못 써도 리뷰 판정과 무효 기록은 이어져야 한다 (7회차 B).
+                    # 실패 사실은 별도 이벤트로 남긴다
+                    s.add(Event(task_id=ctx.task_id, event_type="review_log_write_failed",
+                                payload_json=json.dumps({"attempt_id": attempt_id,
+                                                         "error": exc.strerror})))  # fmt: skip
+                    continue
                 attempt.log_path = str(path)
 
     def _scan_suppressions(self, wt: Worktree | None, sha: str) -> Suppressions | None:
@@ -1102,6 +1129,7 @@ class TaskRunner:
             if (tamper := guard()) is not None:
                 # 앞 검사(pytest)가 실행한 코드가 복사본 밖을 바꿨으면, 다음 복사본을 풀려고
                 # git을 부르기 전에 멈춘다 (6회차 B). 실행한 검사 결과는 저장하지 않는다.
+                self._store_check_results(ctx, sha, is_fake, results)  # 이미 실행한 증거는 남긴다
                 return _Hold(f"검사 중 {tamper} (보안)")
             try:
                 cwd = await self._export_async(sha)
@@ -1110,16 +1138,38 @@ class TaskRunner:
                 # (AC-09.2, 4회차 A, B)
                 copy_error = copy_error or f"스냅샷 복사본 준비 실패: {exc}"
                 text = f"[agentflow] 검사 복사본 준비 실패: {exc}"
-                log_dir.mkdir(parents=True, exist_ok=True)
-                log = log_dir / f"{spec.name}.log"
-                log.write_text(text, encoding="utf-8")
-                results.append(CheckResult(spec.name, False, None, False, False, 0, text, str(log)))
+                log: str | None = None
+                with contextlib.suppress(OSError):
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    (log_dir / f"{spec.name}.log").write_text(text, encoding="utf-8")
+                    log = str(log_dir / f"{spec.name}.log")
+                results.append(CheckResult(spec.name, False, None, False, False, 0, text, log))
                 continue
             try:
                 results += await run_checks([spec], cwd or self._config.workdir, log_dir)
             finally:
                 if cwd is not None:
                     await asyncio.to_thread(shutil.rmtree, cwd, True)
+        self._store_check_results(ctx, sha, is_fake, results)
+        if copy_error is not None:
+            return copy_error
+        if any(r.tool_missing for r in results):
+            return "필수 검사 도구 없음"
+        failed = [r for r in results if not r.passed]
+        if not failed:
+            return None
+        return [
+            Finding(
+                severity=Severity.HIGH,
+                description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
+                evidence=r.output_tail[-2000:],
+            )
+            for r in failed
+        ]
+
+    def _store_check_results(
+        self, ctx: _TaskContext, sha: str, is_fake: bool, results: Sequence[CheckResult]
+    ) -> None:
         with self._sf.begin() as s:
             baseline_id = s.get_one(Task, ctx.task_id).baseline_id
             for r in results:
@@ -1137,21 +1187,6 @@ class TaskRunner:
                         is_fake=is_fake,
                     )
                 )
-        if copy_error is not None:
-            return copy_error
-        if any(r.tool_missing for r in results):
-            return "필수 검사 도구 없음"
-        failed = [r for r in results if not r.passed]
-        if not failed:
-            return None
-        return [
-            Finding(
-                severity=Severity.HIGH,
-                description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
-                evidence=r.output_tail[-2000:],
-            )
-            for r in failed
-        ]
 
     async def _integrate(self, run_id: int, ctx: _TaskContext, sha: str) -> bool:
         """같은 (작업, SHA)가 이미 통합되었으면 다시 통합하지 않는다 (AC-10.4)."""

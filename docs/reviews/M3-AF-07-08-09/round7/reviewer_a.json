@@ -1,0 +1,59 @@
+{
+  "_meta": {
+    "commit_sha": "1cf1a32ffa6ea29dc5299192e7ea99bbd619ec3b",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 17,
+    "duration_ms": 112756,
+    "estimated_list_cost_usd": 0.9969896000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "1cf1a32ffa6ea29dc5299192e7ea99bbd619ec3b",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/quality/checks.py",
+        "line": 99,
+        "description": "pytest 게이트는 종료 코드 0만 보고 통과로 판정한다. 구현 에이전트는 테스트 파일이나 소스 파일을 바꿀 수 있다(allowed_paths, 예: tests/**). 그런데 conftest.py와 설정 파일은 ALWAYS_FORBIDDEN으로 막혀 있어도, 모듈 수준에서 `os._exit(0)`을 부르는 테스트 모듈 하나면 pytest가 테스트를 하나도 실행하지 않고 종료 코드 0으로 끝난다. 실행된 테스트 수나 결과 보고서(junitxml 등)를 대조하지 않으므로, 리뷰어가 이를 놓치면 자동 검증이 통과로 기록된다. AC-08.1/08.2 문구 자체를 어기지는 않지만 자동 검증을 피해 가는 경로다.",
+        "evidence": "passed = (not timed_out) and code == 0  — 수집/실행된 테스트 수를 확인하지 않음. python_quality_checks의 pytest 인자는 '-q -p no:cacheprovider'뿐 (checks.py:208)",
+        "suggested_test": "허용 경로 안의 tests/test_x.py에 `import os; os._exit(0)`만 넣은 fixture로 표준 게이트를 돌려 pytest 검사가 실패하는지 확인한다 (junitxml을 출력해 testsuite 수와 errors/failures를 대조하는 방식 권장).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 365,
+        "description": "리뷰 전 tamper guard를 만드는 부분이 try 밖에 있다. `_tamper_guard()`는 user_repo_state()로 git status를 부르는데, 여기서 GitError(예: 사용자 저장소의 일시적인 git 오류)가 나면 예외가 run_task 밖으로 나간다. 그러면 작업이 REVIEWING 상태로 남고, 실행(Run)은 _finish_run을 거치지 않아 'running'으로 남는다. 결국 고아 복구(lease 만료)로만 회복되고 차단 사유도 기록되지 않는다. 다른 git 호출 지점(_scan_suppressions 등)은 GitError를 _block으로 처리하므로 처리 방식이 서로 다르다.",
+        "evidence": "guard = self._tamper_guard(wt)  # try 없음; _tamper_guard 470-472에서 _integrity, _user_repo_state(run_git), tree_hash를 바로 호출",
+        "suggested_test": "WorktreeManager.user_repo_state가 스냅샷 직후 두 번째 호출에서 GitError를 내도록 패치하고, run_task가 예외 없이 BLOCKED(사유 기록)로 끝나는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/quality/checks.py",
+        "line": 103,
+        "description": "모듈 실행기의 '도구 없음' 판정은 종료 코드 127과 표식 문자열로 한다. pytest 검사의 출력에는 구현 코드의 출력도 섞인다. 그래서 구현 코드가 '[agentflow-launcher] No module named pytest'를 출력하고 127로 끝나면 tool_missing=True가 되어 '필수 검사 도구 없음'이라는 환경 오류(BLOCKED)로 처리된다. 게이트는 여전히 통과하지 않으므로 안전하지만, 구현 결함이 재시도 피드백(RETRY_WAIT) 대신 환경 오류 차단으로 분류된다. 그만큼 AC-09.3 재시도 예산과 사유 기록이 부정확해진다.",
+        "evidence": "module_missing = code == _MISSING_EXIT and f\"{_MISSING_MARK}{spec.module}\" in text — text는 검사 대상 코드의 출력 포함 (주석 101행 스스로 언급)",
+        "suggested_test": "테스트가 표식 문자열을 출력하고 sys.exit(127)하는 fixture에서, 결과가 '도구 없음'이 아니라 검사 실패 피드백으로 분류되는지 확인한다 (판정 전에 실행기가 표식을 실제 경로로 출력했는지 확인하는 방식, 예: 버전 명령 선확인).",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

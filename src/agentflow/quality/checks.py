@@ -54,10 +54,15 @@ def _tail(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _write_log(log_dir: Path, name: str, text: str) -> str:
-    log_dir.mkdir(parents=True, exist_ok=True)
-    path = log_dir / f"{name}.log"
-    path.write_text(text, encoding="utf-8")
+def _write_log(log_dir: Path, name: str, text: str) -> str | None:
+    """로그를 쓴다. 못 쓰면 None. 로그 쓰기 실패가 나머지 검사를 멈추지 않게 한다 (7회차 B).
+    로그 경로가 없는 결과는 AC-08.1 증거가 빠진 것이므로 실행기가 통과로 보지 않는다."""
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        path = log_dir / f"{name}.log"
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        return None
     return str(path)
 
 
@@ -96,7 +101,8 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
     if log_dir is not None:
         log_path = await asyncio.to_thread(_write_log, log_dir, spec.name, text)
     code = proc.returncode
-    passed = (not timed_out) and code == 0
+    # 로그를 남겨야 하는데 못 남겼으면 증거가 없으므로 통과가 아니다 (AC-08.1)
+    passed = (not timed_out) and code == 0 and (log_dir is None or log_path is not None)
     # 파이썬 모듈 도구가 없으면 일반 실패가 아니라 도구 없음이다 (M3 리뷰 지적).
     # 검사 출력에는 구현 코드의 출력도 섞이므로 문구만으로 판정하지 않는다 (3회차 A).
     if spec.module is not None:  # 실행기: 전용 종료 코드와 표식

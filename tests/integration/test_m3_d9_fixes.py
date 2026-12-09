@@ -30,8 +30,8 @@ from agentflow.domain.models import (
 from agentflow.domain.plan import RequirementSpec, TaskSpec
 from agentflow.git.repo import GitError, WorktreeManager, run_git
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner
-from agentflow.persistence.schema import Attempt, Verification
-from agentflow.quality.checks import CheckSpec, python_quality_checks
+from agentflow.persistence.schema import Attempt, Event, Review, Task, Verification
+from agentflow.quality.checks import CheckSpec, python_quality_checks, run_checks
 from agentflow.quality.suppressions import AddedLine, parse_unified_zero, scan
 from agentflow.testing.sample_repo import make_sample_repo
 from conftest import PASSING_CHECK, PY, implementer_ok, review, seed
@@ -442,7 +442,9 @@ async def test_guard_runs_between_checks(sf: sessionmaker[Session], tmp_path: Pa
     task = only_task(sf)
     assert task.status == "blocked" and task.hold_reason and "검사 중" in task.hold_reason
     with sf() as s:
-        assert "check:lint" not in {v.check_type for v in s.scalars(select(Verification))}
+        kinds = {v.check_type for v in s.scalars(select(Verification))}
+    assert "check:lint" not in kinds
+    assert "check:pytest" in kinds  # 7회차 B (AC-08.1): 이미 실행한 검사의 증거는 남는다
 
 
 async def test_workspace_gate_blocks_when_tools_are_not_installed(
@@ -464,3 +466,156 @@ async def test_workspace_gate_blocks_when_tools_are_not_installed(
     await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
     task = only_task(sf)
     assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"
+
+
+# ------------------------------------------------------------- 7회차 지적
+async def test_security_hold_halts_other_tasks_of_the_project(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """7회차 B (AC-09.2 v3): 한 작업이 보안 보류되면 같은 저장소의 다른 작업도 git을 부르지
+    않게 실행을 멈춘다. 보류가 남아 있으면 다음 실행도 아무 작업을 시작하지 않는다."""
+    repo = make_sample_repo(tmp_path / "textkit", install_hook=False)
+    seeded = seed(
+        sf,
+        reqs=[RequirementSpec("S-01", "slugify", ["AC-1"])],
+        tasks=[TaskSpec("T-001", "첫 작업", ["S-01"]), TaskSpec("T-002", "둘째 작업", ["S-01"])],
+        repo_path=str(repo),
+    )
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+
+    def touch(_req: AgentRequest) -> None:
+        with (repo / ".git" / "config").open("a") as f:
+            f.write("[core]\n\tfsmonitor = /tmp/evil\n")
+
+    config = RunnerConfig(
+        checks=[ACCEPTANCE], workdir=tmp_path, evidence_dir=tmp_path / "ev",
+        workspace=WorktreeManager(repo, tmp_path / "wt"),
+        allowed_paths=["textkit/**", "tests/unit/**"],
+        required_checks=["pytest"], allow_reduced_checks=True,
+    )  # fmt: skip
+    runner = TaskRunner(sf, {IMPL: fake, A: Tagged(fake, before=[touch]), B: fake}, config)
+    await runner.run_project(seeded.project_id)
+    assert fake.calls(IMPL) == 1, "둘째 작업은 시작하지 않아야 한다"
+    with sf() as s:
+        held = [t.key for t in s.scalars(select(Task)) if t.hold_reason]
+    assert held == ["T-001"]
+    await runner.run_project(seeded.project_id)  # 사람이 풀기 전 다시 실행
+    assert fake.calls(IMPL) == 1
+
+
+async def test_check_log_write_failure_does_not_stop_other_checks(tmp_path: Path) -> None:
+    """7회차 B (AC-08.1, AC-09.2): 로그를 못 써도 다음 검사는 돌고, 증거 없는 결과는 통과가
+    아니다."""
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")  # 디렉터리를 만들 수 없는 위치
+    ok = [CheckSpec(n, [PY, "-c", "raise SystemExit(0)"], 30) for n in ("one", "two")]
+    results = await run_checks(ok, tmp_path, blocker / "logs")
+    assert [(r.name, r.passed, r.log_path) for r in results] == [
+        ("one", False, None), ("two", False, None),
+    ]  # fmt: skip
+
+
+async def test_review_log_write_failure_still_invalidates_tampered_call(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """7회차 B (AC-07.4): 리뷰 로그를 못 써도 복사본을 바꾼 호출은 무효로 남는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+
+    def tamper(req: AgentRequest) -> None:
+        assert req.workdir
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 복사본 변경\n")
+
+    emitting = _LogText(Tagged(fake, before=[tamper]))
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: emitting, B: fake})
+    real_write = Path.write_text
+
+    def write_text(self: Path, *args: Any, **kw: Any) -> int:
+        if "review-logs" in str(self):
+            raise OSError(28, "No space left on device")
+        return real_write(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+    await runner.run_project(pid)
+    assert only_task(sf).status == "verified"  # 재실행한 리뷰로 회복
+    with sf() as s:
+        first = s.scalars(
+            select(Attempt).where(Attempt.role == "reviewer_a").order_by(Attempt.id)
+        ).first()
+        reviews = [r.valid for r in s.scalars(
+            select(Review).where(Review.role == "reviewer_a").order_by(Review.id))]  # fmt: skip
+        failed_logs = list(
+            s.scalars(select(Event).where(Event.event_type == "review_log_write_failed"))
+        )
+    assert first is not None and first.status == "failed"
+    assert reviews == [False, True]
+    assert failed_logs  # 로그를 못 쓴 사실은 사라지지 않는다
+
+
+@dataclass
+class _LogText:
+    inner: Any
+    name: str = "fake"
+    is_fake_adapter: bool = True
+
+    async def run(self, request: AgentRequest) -> AgentResult:
+        result: AgentResult = await self.inner.run(request)
+        return result.model_copy(update={"log_text": "리뷰 원문"})
+
+
+async def test_reviewer_copies_in_fix_round_hold_nothing_from_earlier_reviews(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """7회차 B (AC-07.2): 수정 회차에서 두 리뷰어의 작업 공간 복사본은 같고, 이전 리뷰의 결과가
+    어느 파일에도 들어 있지 않다."""
+    find_a = {"severity": "high", "description": "작업공간표식 ALPHA-5531"}
+    find_b = {"severity": "high", "description": "작업공간표식 BRAVO-6642"}
+    contents: dict[tuple[int, AgentRole], dict[str, str]] = {}
+    counter: dict[AgentRole, int] = {A: 0, B: 0}
+
+    def record(role: AgentRole) -> Any:
+        def hook(req: AgentRequest) -> None:
+            assert req.workdir
+            root = Path(req.workdir)
+            counter[role] += 1
+            contents[(counter[role], role)] = {
+                str(q.relative_to(root)): q.read_text(errors="replace")
+                for q in root.rglob("*")
+                if q.is_file()
+            }
+
+        return hook
+
+    fake = FakeAdapter({
+        IMPL: [writes(GOOD_IMPL), writes({**GOOD_IMPL, "textkit/slug.py":
+                                          GOOD_IMPL["textkit/slug.py"] + "# 수정\n"})],
+        A: [review("changes_requested", [find_a]), review()],
+        B: [review("changes_requested", [find_b]), review()],
+    })  # fmt: skip
+    runner, pid, _ = ws_runner(sf, tmp_path, {
+        IMPL: fake, A: Tagged(fake, before=[record(A), record(A)]),
+        B: Tagged(fake, before=[record(B), record(B)]),
+    })  # fmt: skip
+    await runner.run_project(pid)
+    assert only_task(sf).status == "verified"
+    second_a, second_b = contents[(2, A)], contents[(2, B)]
+    assert second_a == second_b
+    blob = "\n".join(second_a.values())
+    assert "ALPHA-5531" not in blob and "BRAVO-6642" not in blob
+
+
+async def test_guard_baseline_failure_blocks_instead_of_crashing(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """7회차 A: 리뷰 전 감시 기준을 못 잡으면(git 오류 등) 실행 루프가 죽지 않고 차단한다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
+
+    def broken(_wt: Any) -> Any:
+        raise GitError("시험: git status 실패")
+
+    monkeypatch.setattr(runner, "_tamper_guard", broken)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason
+    assert "감시 기준 준비 실패" in task.blocked_reason
+    assert fake.calls(A) == 0
