@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import json
 import shutil
+import subprocess  # nosec B404  (고정 인자 배열로만 실행)
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,7 @@ from agentflow.git.repo import (
     WorkspaceTamperedError,
     Worktree,
     WorktreeManager,
+    added_python_lines,
     disallowed_paths,
     tree_hash,
 )
@@ -77,6 +79,7 @@ from agentflow.persistence.schema import (
     utcnow,
 )
 from agentflow.quality.checks import CheckResult, CheckSpec, is_standard_tool_check, run_checks
+from agentflow.quality.suppressions import Suppressions, parse_unified_zero, scan
 
 DEFAULT_RUN_LEASE_SEC = 120.0
 IN_FLIGHT = (
@@ -180,6 +183,9 @@ class TaskRunner:
         if dupes:
             # 같은 이름이면 로그 파일과 증거가 서로 덮인다 (4회차 B)
             raise ValueError(f"검사 이름 중복: {dupes}")
+        if config.allow_reduced_checks and real:
+            # 축소 검사는 시험 전용이다. 실제 에이전트의 결과를 검증하는 데 쓰지 않는다 (5회차 B)
+            raise ValueError(f"실제 어댑터 {real}와 allow_reduced_checks는 함께 쓸 수 없음")
         if config.workspace is not None:
             names = {c.name for c in config.checks}
             required = set(config.required_checks)
@@ -200,6 +206,10 @@ class TaskRunner:
             if spoofed and not config.allow_reduced_checks:
                 # 필수 이름에 다른 명령을 붙여 하한을 우회하지 못한다 (3회차 B, K24)
                 raise ValueError(f"표준 도구 명령이 아닌 필수 검사: {spoofed}")
+            if not config.allow_reduced_checks:
+                for c in config.checks:
+                    if c.name in REQUIRED_CHECKS:
+                        _check_interpreter(c.argv[0], config.workspace)
         self._integrator: Integrator = integrator or MarkerOnlyIntegrator()
 
     # ------------------------------------------------------------------ run
@@ -337,6 +347,11 @@ class TaskRunner:
             sha = snapshot.sha
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
+            # 구현 무결성 확인 직후(신뢰할 수 있는 시점)에 새로 넣은 검사 억제를 찾는다 (D9 Q3)
+            try:
+                supp = self._scan_suppressions(wt, sha)
+            except GitError as exc:
+                return self._block(run_id, task_id, f"검사 억제 확인 실패: {exc}")
             # 리뷰는 리뷰어마다 따로 푼 복사본에서, 검사는 또 다른 새 복사본에서 한다.
             # 리뷰어도 외부 프로세스이므로 공유 .git과 사용자 저장소를 리뷰 전후로 본다.
             # 스냅샷 커밋이 refs를 바꿨으므로 기준 지문은 여기서 새로 잡는다 (M3 교차 리뷰 A1).
@@ -347,12 +362,19 @@ class TaskRunner:
             decision, env_error, reviews_fake = GateDecision(passed=False), None, False
             try:
                 decision, env_error, reviews_fake = await self._review(
-                    run_id, ctx, sha, guard, review_attempts
+                    run_id, ctx, sha, guard, review_attempts, supp
                 )
             except* WorkspaceTamperedError as eg:
                 review_failure, hold = f"리뷰 중 {eg.exceptions[0]} (보안)", True
             except* GitError as eg:  # 변조 사유가 이미 있으면 그쪽을 남긴다
                 review_failure = review_failure or f"스냅샷 복사본 준비 실패: {eg.exceptions[0]}"
+            except* Exception as eg:
+                # 그 밖의 예외도 실행 루프를 죽이지 않고 사유를 남긴다. 검사는 실행한 뒤 멈춘다
+                # (5회차 A)
+                exc0 = eg.exceptions[0]
+                review_failure = review_failure or bounded(
+                    redact(f"리뷰 단계 오류: {type(exc0).__name__}: {exc0}"), 1000
+                )
             if review_failure is None and (tamper := guard()) is not None:
                 review_failure, hold = f"리뷰 중 {tamper} (보안)", True
             if hold and review_failure is not None:
@@ -382,6 +404,7 @@ class TaskRunner:
             if isinstance(gate, str):  # 검사 환경 오류 (도구 없음, 복사본 준비 실패)
                 return self._block(run_id, task_id, gate)
             gate_findings = gate if isinstance(gate, list) else []
+            gate_findings += self._record_suppressions(ctx, sha, is_fake, supp)
             if not decision.passed:
                 feedback = [*decision.feedback, *gate_findings]
                 self._save_feedback(task_id, feedback)
@@ -727,6 +750,7 @@ class TaskRunner:
             model=self._config.models.get(role),
             workdir=workdir,
             allowed_paths=self._config.allowed_paths if role is AgentRole.IMPLEMENTER else [],
+            defer_log=role in REVIEWER_ROLES,  # 리뷰 출력은 회차가 끝난 뒤에 쓴다 (D9 Q1)
         )
         try:
             result = await asyncio.wait_for(
@@ -796,6 +820,7 @@ class TaskRunner:
         sha: str,
         guard: Callable[[], str | None] = lambda: None,
         attempt_log: list[int] | None = None,
+        supp: Suppressions | None = None,
     ) -> tuple[GateDecision, str | None, bool]:
         """두 리뷰를 같은 입력으로 병렬 실행한다. 서로의 결과는 입력에 들어가지 않는다 (AC-07.2).
 
@@ -806,7 +831,7 @@ class TaskRunner:
         - TaskGroup: 한 리뷰어가 예외로 끝나면 다른 리뷰어도 정리된다.
         (판정, 환경 오류 사유, Fake 리뷰 포함 여부)를 돌려준다.
         """
-        prompt = self._reviewer_prompt(ctx, sha)
+        prompt = self._reviewer_prompt(ctx, sha, supp)
         records: list[tuple[AgentRole, AgentResult, int, str | None]] = []
 
         async def one(role: AgentRole) -> tuple[AgentRole, AgentResult, int, str | None]:
@@ -827,6 +852,8 @@ class TaskRunner:
                     )
                     if attempt_log is not None:
                         attempt_log.append(attempt_id)
+                    if result.log_text is not None:
+                        pending_logs.append((role, attempt_id, result.log_text))
                     try:
                         changed = copy_dir is not None and (
                             await asyncio.to_thread(tree_hash, copy_dir) != before
@@ -860,8 +887,13 @@ class TaskRunner:
                 raise RuntimeError("리뷰어 호출 결과가 없다")
             return role, result, attempt_id, tampered
 
-        async with asyncio.TaskGroup() as tg:
-            tasks = [tg.create_task(one(r)) for r in REVIEWER_ROLES]
+        pending_logs: list[tuple[AgentRole, int, str]] = []
+        try:
+            async with asyncio.TaskGroup() as tg:
+                tasks = [tg.create_task(one(r)) for r in REVIEWER_ROLES]
+        finally:
+            # 두 리뷰어가 모두 끝난 뒤에만 리뷰 출력을 역할별 디렉터리에 쓴다 (D9 Q1)
+            self._flush_review_logs(ctx, pending_logs)
         outcomes = [t.result() for t in tasks]
         parsed: dict[AgentRole, ReviewOutput | InvalidReview] = {}
         env_error: str | None = None
@@ -942,6 +974,47 @@ class TaskRunner:
             )
         any_fake = any(result.is_fake for _role, result, _aid, _t in outcomes)
         return evaluate_reviews(parsed), env_error, any_fake
+
+    def _flush_review_logs(
+        self, ctx: _TaskContext, logs: Sequence[tuple[AgentRole, int, str]]
+    ) -> None:
+        if not logs:
+            return
+        with self._sf.begin() as s:
+            for role, attempt_id, text in logs:
+                folder = self._config.evidence_dir / ctx.key / "review-logs" / role.value
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / f"attempt-{attempt_id}.log"
+                path.write_text(text, encoding="utf-8")
+                s.get_one(Attempt, attempt_id).log_path = str(path)
+
+    def _scan_suppressions(self, wt: Worktree | None, sha: str) -> Suppressions | None:
+        if wt is None or self._config.workspace is None:
+            return None
+        return scan(parse_unified_zero(added_python_lines(wt.path, wt.base_sha, sha)))
+
+    def _record_suppressions(
+        self, ctx: _TaskContext, sha: str, is_fake: bool, supp: Suppressions | None
+    ) -> list[Finding]:
+        """파일 수준 억제는 게이트 실패다. 검증 행으로 남기고 결함으로 돌려준다 (D9 Q3)."""
+        if supp is None:
+            return []
+        with self._sf.begin() as s:
+            s.add(
+                Verification(
+                    task_id=ctx.task_id, requirement_id=None,
+                    baseline_id=s.get_one(Task, ctx.task_id).baseline_id, commit_sha=sha,
+                    check_type="check:suppressions",
+                    status="failed" if supp.file_level else "passed", is_fake=is_fake,
+                )
+            )  # fmt: skip
+        return [
+            Finding(
+                severity=Severity.HIGH,
+                description=f"파일 수준 검사 억제를 새로 넣었다. 지우고 원인을 고쳐라: {item}",
+            )
+            for item in supp.file_level
+        ]
 
     def _review_problem(
         self, result: AgentResult, role: AgentRole, task_key: str, sha: str
@@ -1111,7 +1184,7 @@ class TaskRunner:
         return json.dumps(body, ensure_ascii=False, indent=2)
 
     @staticmethod
-    def _reviewer_prompt(ctx: _TaskContext, sha: str) -> str:
+    def _reviewer_prompt(ctx: _TaskContext, sha: str, supp: Suppressions | None = None) -> str:
         body: dict[str, Any] = {
             "instruction": (
                 "현재 디렉터리는 commit_sha 스냅샷의 읽기 전용 복사본이다. 아래 요구사항 기준으로 "
@@ -1125,7 +1198,36 @@ class TaskRunner:
             "requirements": ctx.requirements,
             "commit_sha": sha,
         }
+        if supp is not None:
+            # 두 리뷰어에게 같은 목록을 준다. 정당한 억제인지 판단하는 것은 리뷰어 몫이다 (D9 Q3)
+            body["added_suppressions"] = {
+                "note": "구현 에이전트가 이번 변경에서 새로 넣은 검사 억제. 정당한지 확인하라.",
+                "file_level": supp.file_level,
+                "line_level": supp.line_level,
+            }
         return json.dumps(body, ensure_ascii=False, indent=2)
+
+
+def _check_interpreter(python: str, workspace: WorktreeManager) -> None:
+    """표준 검사의 인터프리터가 작업 공간 밖의 실제 Python인지 확인한다 (5회차 A).
+
+    `/bin/echo` 같은 명령은 무엇을 받아도 0으로 끝나고 무엇이든 출력하므로, 이름과 인자가
+    맞아도 아무 검사도 하지 않는다. 상대 경로는 검사 복사본(구현 에이전트가 쓴 파일) 안을
+    가리킬 수 있다.
+    """
+    path = Path(python)
+    if not path.is_absolute():
+        raise ValueError(f"표준 검사의 인터프리터는 절대 경로여야 함: {python}")
+    resolved = path.resolve()
+    for area in (workspace.repo, workspace.root, workspace.export_root):
+        if resolved.is_relative_to(area):
+            raise ValueError(f"표준 검사의 인터프리터가 작업 공간 안에 있음: {python}")
+    probe = subprocess.run(  # noqa: S603  # nosec B603  (고정 인자 배열)
+        [python, "-I", "-c", "import sys; print(sys.implementation.name)"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    if probe.returncode != 0 or probe.stdout.strip() not in ("cpython", "pypy"):
+        raise ValueError(f"표준 검사의 인터프리터가 Python이 아님: {python}")
 
 
 def _mark_attempt_invalid(session: Session, attempt_id: int, reason: str) -> None:

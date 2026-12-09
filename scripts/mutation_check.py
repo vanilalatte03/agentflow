@@ -549,6 +549,74 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "return result",
         "R4 Codex 요청 모델 미기록",
     ),
+    # D9 결정과 M3 교차 리뷰 5회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round5)
+    (
+        RUNNER,
+        "defer_log=role in REVIEWER_ROLES,",
+        "defer_log=False,",
+        "D9 리뷰 로그 즉시 기록 요청",
+    ),
+    (
+        RUNNER,
+        "                        pending_logs.append((role, attempt_id, result.log_text))",
+        "                        self._flush_review_logs("
+        "ctx, [(role, attempt_id, result.log_text)])",
+        "D9 리뷰 로그를 회차 중에 씀",
+    ),
+    (
+        RUNNER,
+        "            for item in supp.file_level\n",
+        "            for item in []\n",
+        "D9 파일 수준 억제 통과",
+    ),
+    (
+        RUNNER,
+        "        if supp is not None:\n            # 두 리뷰어에게",
+        "        if False:\n            # 두 리뷰어에게",
+        "D9 억제 목록 리뷰어 미전달",
+    ),
+    (
+        REPO,
+        "        if leaked := config_in_ancestors(",
+        "        if False and config_in_ancestors(",
+        "R5 복사본 상위 설정 허용",
+    ),
+    (
+        REPO,
+        'else Path(tempfile.mkdtemp(prefix="agentflow-exports-")).resolve()',
+        'else self.root / "exports"',
+        "R5 복사본을 작업 공간 아래에",
+    ),
+    (
+        RUNNER,
+        "        if config.allow_reduced_checks and real:",
+        "        if False:",
+        "R5 실제 어댑터에 축소 검사 허용",
+    ),
+    (
+        RUNNER,
+        "                        _check_interpreter(c.argv[0], config.workspace)",
+        "                        pass",
+        "R5 인터프리터 확인 제거",
+    ),
+    (
+        REPO,
+        '"--untracked-files=all", "--ignored=matching"]',
+        '"--untracked-files=all"]',
+        "R5 무시된 파일 감시 제거",
+    ),
+    (
+        RUNNER,
+        "            except* Exception as eg:",
+        "            except* ZeroDivisionError as eg:",
+        "R5 리뷰 기타 예외 전파",
+    ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        "key=_model_weight)[0]",
+        "key=lambda kv: 0)[0]",
+        "R5 Claude 첫 모델 기록",
+    ),
 ]
 
 

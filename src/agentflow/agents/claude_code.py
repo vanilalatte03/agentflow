@@ -143,6 +143,9 @@ class ClaudeCodeAdapter:
             raise
         stdout = out_b.decode(errors="replace")
         stderr = err_b.decode(errors="replace")
+        if request.defer_log:  # 리뷰 회차가 끝난 뒤 오케스트레이터가 쓴다 (D9 Q1)
+            result = self._interpret(proc.returncode, stdout, stderr, started, cli_version, None)
+            return result.model_copy(update={"log_text": self._log_body(request, stdout, stderr)})
         log_path = await asyncio.to_thread(self._write_log, request, stdout, stderr)
         return self._interpret(proc.returncode, stdout, stderr, started, cli_version, log_path)
 
@@ -181,7 +184,9 @@ class ClaudeCodeAdapter:
         model_usage: object = envelope.get("modelUsage")
         model: str | None = None
         if isinstance(model_usage, dict) and model_usage:
-            model = str(next(iter(cast(dict[str, object], model_usage))))
+            # 보조 모델이 함께 쓰일 수 있으므로 첫 키가 아니라 토큰을 가장 많이 쓴 모델을 고른다
+            # (5회차 A). 교차 모델 판정에 쓰이는 값이다.
+            model = max(cast(dict[str, object], model_usage).items(), key=_model_weight)[0]
         ok = (
             code == 0 and envelope.get("is_error") is False and envelope.get("subtype") == "success"
         )
@@ -264,14 +269,29 @@ class ClaudeCodeAdapter:
         path = (
             self.log_dir / f"run{request.run_id}-{request.task_id}-{request.role.value}-{stamp}.log"
         )
-        body = (
+        path.write_text(self._log_body(request, stdout, stderr), encoding="utf-8")
+        return str(path)
+
+    def _log_body(self, request: AgentRequest, stdout: str, stderr: str) -> str:
+        return (
             f"# argv(프롬프트 제외): {redact(' '.join(self.build_argv(request)[:3]))} ...\n"
             f"# prompt (마스킹, 최대 64KB)\n{bounded(redact(request.prompt))}\n"
             f"# stdout (마스킹, 최대 64KB)\n{bounded(redact(stdout))}\n"
             f"# stderr (마스킹, 최대 64KB)\n{bounded(redact(stderr))}\n"
         )
-        path.write_text(body, encoding="utf-8")
-        return str(path)
+
+
+def _model_weight(item: tuple[str, object]) -> float:
+    usage = item[1]
+    if not isinstance(usage, dict):
+        return 0.0
+    u = cast(dict[str, object], usage)
+    total = 0.0
+    for key in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"):
+        value = u.get(key)
+        if isinstance(value, int | float):
+            total += float(value)
+    return total
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:

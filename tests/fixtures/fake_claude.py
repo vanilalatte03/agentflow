@@ -26,7 +26,10 @@ def envelope(
         "num_turns": 2,
         "total_cost_usd": 0.0123,
         "usage": {"input_tokens": 10, "output_tokens": 20},
-        "modelUsage": {"fake-model-1": {"costUSD": 0.0123, "costBasis": "list"}},
+        "modelUsage": json.loads(
+            os.environ.get("FAKE_CLAUDE_MODEL_USAGE")
+            or '{"fake-model-1": {"costUSD": 0.0123, "costBasis": "list"}}'
+        ),
     }
     if structured is not None:
         body["structured_output"] = structured

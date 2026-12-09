@@ -63,8 +63,8 @@ def checks_by_sha(sf: sessionmaker[Session]) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     with sf() as s:
         for v in s.scalars(select(Verification).where(Verification.check_type.like("check:%"))):
-            if v.check_type == "check:allowed_paths":
-                continue  # 리뷰 전 경로 검사. 여기서는 설정한 검사만 본다
+            if v.check_type in ("check:allowed_paths", "check:suppressions"):
+                continue  # 경로 검사와 억제 검사는 따로 시험한다. 여기서는 설정한 검사만 본다
             assert v.commit_sha is not None
             out.setdefault(v.commit_sha, {})[v.check_type] = v.status
     return out
@@ -373,7 +373,7 @@ async def test_runner_gate_fails_on_each_single_tool_fixture(
     assert only_task(sf).status != "verified"
     with sf() as s:
         rows = list(s.scalars(select(Verification).where(Verification.check_type.like("check:%"))))
-    tools = [r for r in rows if r.check_type != "check:allowed_paths"]
+    tools = [r for r in rows if r.check_type not in ("check:allowed_paths", "check:suppressions")]
     assert {r.check_type: r.status for r in tools} == {
         f"check:{t}": ("failed" if t == broken_tool else "passed")
         for t in ("pytest", "ruff", "pyright", "bandit")
@@ -498,8 +498,10 @@ async def test_review_copies_are_removed_after_use(
     runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
     await runner.run_project(pid)
     assert only_task(sf).status == "verified"
-    exports = tmp_path / "wt" / "exports"
-    assert not exports.exists() or not any(exports.iterdir())
+    workspace = runner._config.workspace  # pyright: ignore[reportPrivateUsage]
+    assert workspace is not None
+    # 복사본은 프로젝트 밖 전용 디렉터리에 만들어진다 (5회차). 그 위치가 비어 있어야 한다.
+    assert workspace.export_root.is_dir() and not any(workspace.export_root.iterdir())
 
 
 async def test_reviewer_workspace_inputs_are_identical_snapshots(

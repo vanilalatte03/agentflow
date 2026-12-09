@@ -82,6 +82,9 @@ class AgentRequest(_Strict):
     model: str | None = None
     workdir: str | None = None
     """에이전트를 실행할 디렉터리 (구현: 작업 worktree)."""
+    defer_log: bool = False
+    """참이면 로그를 디스크에 쓰지 않고 결과의 log_text로 돌려준다. 리뷰 회차가 끝나기 전에
+    상대 리뷰어가 이 리뷰 출력을 읽지 못하게 하기 위함이다 (D9 Q1, AC-07.2)."""
 
 
 class AgentResultStatus(StrEnum):
@@ -105,5 +108,7 @@ class AgentResult(_Strict):
     cli_version: str | None = None
     usage: dict[str, Any] | None = None
     log_path: str | None = None
+    log_text: str | None = None
+    """defer_log 요청일 때 아직 쓰지 않은 로그 본문 (마스킹, 크기 제한 적용됨)."""
     is_fake: bool
     """FakeAdapter 결과 여부. 보고서와 대시보드에서 실제 실행과 구분하는 데 쓴다 (AC-05.3)."""

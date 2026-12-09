@@ -161,9 +161,15 @@ class CodexAdapter:
             final = last_file.read_text(encoding="utf-8") if last_file.exists() else None
         stdout = out_b.decode(errors="replace")
         stderr = err_b.decode(errors="replace")
-        log_path = await asyncio.to_thread(self._write_log, request, prompt, stdout, stderr)
+        log_path = (
+            None
+            if request.defer_log  # 리뷰 회차가 끝난 뒤 오케스트레이터가 쓴다 (D9 Q1)
+            else await asyncio.to_thread(self._write_log, request, prompt, stdout, stderr)
+        )
         result = self._interpret(proc.returncode, stdout, stderr, final, started, cli_version,
                                  log_path)  # fmt: skip
+        if request.defer_log:
+            result = result.model_copy(update={"log_text": _log_body(prompt, stdout, stderr)})
         # 출력에 모델 이름이 없어 요청한 모델(-m)을 기록한다. 지정하지 않으면 모른다 (4회차 B)
         return result.model_copy(update={"model": request.model}) if request.model else result
 
@@ -249,10 +255,13 @@ class CodexAdapter:
             self.log_dir
             / f"run{request.run_id}-{request.task_id}-{request.role.value}-codex-{stamp}.log"
         )
-        path.write_text(
-            f"# prompt (마스킹, 최대 64KB)\n{bounded(redact(prompt))}\n"
-            f"# stdout (마스킹, 최대 64KB)\n{bounded(redact(stdout))}\n"
-            f"# stderr (마스킹, 최대 64KB)\n{bounded(redact(stderr))}\n",
-            encoding="utf-8",
-        )
+        path.write_text(_log_body(prompt, stdout, stderr), encoding="utf-8")
         return str(path)
+
+
+def _log_body(prompt: str, stdout: str, stderr: str) -> str:
+    return (
+        f"# prompt (마스킹, 최대 64KB)\n{bounded(redact(prompt))}\n"
+        f"# stdout (마스킹, 최대 64KB)\n{bounded(redact(stdout))}\n"
+        f"# stderr (마스킹, 최대 64KB)\n{bounded(redact(stderr))}\n"
+    )

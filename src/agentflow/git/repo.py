@@ -18,6 +18,7 @@ import re
 import shutil
 import stat
 import subprocess  # nosec B404  (git을 고정 인자 배열로만 실행)
+import tempfile
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -205,6 +206,16 @@ def changed_paths(cwd: Path, base: str, sha: str) -> list[str]:
     return sorted(p for p in out.decode("utf-8", errors="surrogateescape").split("\0") if p)
 
 
+def added_python_lines(cwd: Path, base: str, sha: str) -> str:
+    """base 대비 sha에서 바뀐 Python 파일의 `--unified=0` diff (추가 줄 분석용, D9 Q3)."""
+    out = run_git_bytes(
+        ["-c", "core.quotepath=false", "diff", "--no-renames", "--no-color", "--no-ext-diff",
+         "--unified=0", base, sha, "--", "*.py", "*.pyi"],
+        cwd,
+    )  # fmt: skip
+    return out.decode("utf-8", errors="replace")
+
+
 @dataclass(frozen=True)
 class Worktree:
     path: Path
@@ -219,15 +230,40 @@ class Snapshot:
     """기준(base) 대비 바뀐 파일 전체. 누적 변경이다."""
 
 
+TOOL_CONFIG_NAMES = (
+    "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "ruff.toml", ".ruff.toml",
+    "pyrightconfig.json", ".bandit", "conftest.py",
+)  # fmt: skip
+"""검사 도구가 상위 디렉터리에서 찾아 읽는 설정 파일."""
+
+
+def config_in_ancestors(path: Path) -> list[Path]:
+    """path의 상위 디렉터리에 있는 검사 도구 설정 파일 (path 자신은 제외)."""
+    found: list[Path] = []
+    for parent in path.resolve().parents:
+        found += [parent / n for n in TOOL_CONFIG_NAMES if (parent / n).is_file()]
+    return found
+
+
 class WorktreeManager:
     """작업별 브랜치와 worktree를 만든다. worktree는 대상 저장소 밖(runtime)에 둔다."""
 
-    def __init__(self, repo: Path, root: Path) -> None:
+    def __init__(self, repo: Path, root: Path, export_root: Path | None = None) -> None:
         self.repo = repo.resolve()
         self.root = root.resolve()
         if self.root == self.repo or self.root.is_relative_to(self.repo):
             # 작업 공간을 사용자 저장소 안에 두면 사용자 작업 트리를 오염시킨다 (v2 리뷰 3회차)
             raise GitError(f"작업 공간 루트는 대상 저장소 밖이어야 함: {self.root}")
+        # 리뷰와 검사용 복사본은 어떤 프로젝트에도 속하지 않는 곳에 둔다. 검사 도구는 상위
+        # 디렉터리의 pyproject.toml 등을 찾아 읽으므로, 작업 공간이 다른 프로젝트 안에 있으면
+        # 그 설정이 검사 결과를 바꾼다 (M3 교차 리뷰 5회차 A)
+        self.export_root = (
+            export_root.resolve()
+            if export_root is not None
+            else Path(tempfile.mkdtemp(prefix="agentflow-exports-")).resolve()
+        )
+        if leaked := config_in_ancestors(self.export_root / "x"):
+            raise GitError(f"복사본 위치의 상위에 검사 도구 설정이 있음: {leaked[:3]}")
         # 공유 .git 디렉터리. 에이전트가 손대기 전에 한 번만 구한다.
         common = run_git(["rev-parse", "--git-common-dir"], self.repo).strip()
         self.common_dir = (self.repo / common).resolve()
@@ -351,7 +387,7 @@ class WorktreeManager:
         - 부를 때마다 새 디렉터리를 만든다. 이전 리뷰나 검사가 남긴 쓰기가 섞이지 않게 한다.
         - 저장소 밖을 가리키는 심볼릭 링크와 하위 모듈은 거절한다.
         """
-        dest = self.root / "exports" / f"{sha[:12]}-{uuid.uuid4().hex[:8]}"
+        dest = self.export_root / f"{sha[:12]}-{uuid.uuid4().hex[:8]}"
         try:
             listing = run_git_bytes(["ls-tree", "-r", "-z", "--full-tree", sha], self.repo).decode(
                 "utf-8", errors="surrogateescape"
@@ -378,10 +414,29 @@ class WorktreeManager:
         return dest
 
     def user_repo_state(self) -> tuple[str, str]:
-        """사용자 저장소의 (HEAD, 상태). 구현 에이전트 호출 전후 비교에 쓴다."""
-        return head_sha(self.repo), run_git(
-            ["status", "--porcelain", "--untracked-files=all"], self.repo
-        )
+        """사용자 저장소의 (HEAD, 상태). 에이전트 호출 전후 비교에 쓴다.
+
+        git이 무시하는 파일도 본다 (5회차 B). 무시된 파일은 내용 대신 크기, 수정 시각, 권한으로
+        본다. 큰 가상환경도 감시 대상이 되므로 내용을 읽지 않는다. 수정 시각까지 되돌리는
+        변경은 잡지 못한다 (기록된 한계).
+        """
+        status = run_git_bytes(
+            ["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching"],
+            self.repo,
+        ).decode("utf-8", errors="surrogateescape")
+        h = hashlib.sha256(status.encode("utf-8", "surrogateescape"))
+        for entry in filter(None, status.split("\0")):
+            if not entry.startswith("!! "):
+                continue
+            path = self.repo / entry[3:]
+            try:
+                st = path.lstat()
+            except OSError:
+                h.update(b"E" + entry.encode("utf-8", "surrogateescape"))
+                continue
+            h.update(f"{entry}|{st.st_size}|{st.st_mtime_ns}|{st.st_mode}".encode(
+                "utf-8", "surrogateescape"))  # fmt: skip
+        return head_sha(self.repo), h.hexdigest()
 
     def remove(self, wt: Worktree) -> None:
         """AgentFlow가 만든 worktree만 지운다. 사용자 작업 트리는 건드리지 않는다."""
