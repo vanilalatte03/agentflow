@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, cast
 
-from agentflow.agents.codex import to_strict_schema
+from agentflow.agents.codex import final_agent_message, to_strict_schema
 from agentflow.agents.redact import redact
 from agentflow.domain.gate import check_review_identity, evaluate_reviews
 from agentflow.domain.models import AgentRole, ReviewOutput
@@ -154,12 +154,11 @@ async def run_reviewer_codex(role: str, prompt: str, cwd: Path) -> dict[str, Any
     """
     with tempfile.TemporaryDirectory(prefix="review-codex-") as tmp:
         schema_file = Path(tmp) / "schema.json"
-        last = Path(tmp) / "last.txt"
         schema_file.write_text(json.dumps(to_strict_schema(ReviewOutput.model_json_schema())))
         argv = [
             CODEX, "exec", "--json", "--ephemeral", "--sandbox", "read-only",
             "--skip-git-repo-check", "-C", str(cwd), "--output-schema", str(schema_file),
-            "-o", str(last), "-",
+            "-",  # -o 파일 대신 stdout 이벤트에서 최종 메시지를 읽는다 (6회차 A, B)
         ]  # fmt: skip
         last_error = ""
         for attempt in (1, 2):
@@ -171,7 +170,8 @@ async def run_reviewer_codex(role: str, prompt: str, cwd: Path) -> dict[str, Any
                 stderr=asyncio.subprocess.PIPE,
             )
             out, err = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=1200)
-            if proc.returncode == 0 and last.exists() and last.read_text().strip():
+            final = final_agent_message(out.decode(errors="replace"))
+            if proc.returncode == 0 and final and final.strip():
                 usage: Any = None
                 for line in out.decode(errors="replace").splitlines():
                     try:
@@ -183,7 +183,7 @@ async def run_reviewer_codex(role: str, prompt: str, cwd: Path) -> dict[str, Any
                         if event.get("type") == "turn.completed":
                             usage = event.get("usage")
                 return {
-                    "structured_output": json.loads(last.read_text()),
+                    "structured_output": json.loads(final),
                     "_adapter": "codex_cli",
                     "_tools": "codex exec --sandbox read-only",
                     "_usage": usage,

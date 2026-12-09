@@ -239,7 +239,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if git_before is not None and self._integrity(wt) != git_before:\n"
+        "            if git_before is not None and self._integrity_changed(wt, git_before):\n"
         "                # 공유 .git",
         "            if False:\n                # 공유 .git",
         "공유 .git 변경 무시",
@@ -261,7 +261,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     # K16~K19 재리뷰 지적
     (
         "src/agentflow/git/repo.py",
-        '        h.update(b"META" + (meta.read_bytes() if meta.is_file() else b"<missing>"))',
+        '        h.update(b"META" + _read_or_marker(self.root / f"{wt.path.name}.base"))',
         "        pass",
         "기준 SHA 메타 파일 지문 제외",
     ),
@@ -391,7 +391,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if review_failure is None and (tamper := guard()) is not None:",
+        "            if not hold and (tamper := guard()) is not None:",
         "            if False:",
         "A1 리뷰 후 공유 .git 검사 제거",
     ),
@@ -465,8 +465,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if (tamper := guard()) is not None:",
-        "            if False:",
+        "                tamper = guard()\n",
+        "                tamper = None\n",
         "R3 검사 후 감시 제거",
     ),
     (
@@ -558,9 +558,10 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                        pending_logs.append((role, attempt_id, result.log_text))",
-        "                        self._flush_review_logs("
-        "ctx, [(role, attempt_id, result.log_text)])",
+        "                    pending_logs.append("
+        "(role, attempt_id, result.log_text, result.error))",
+        "                    self._flush_review_logs("
+        "ctx, [(role, attempt_id, result.log_text, result.error)])",
         "D9 리뷰 로그를 회차 중에 씀",
     ),
     (
@@ -616,6 +617,58 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "key=_model_weight)[0]",
         "key=lambda kv: 0)[0]",
         "R5 Claude 첫 모델 기록",
+    ),
+    # M3 교차 모델 리뷰 6회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round6)
+    # "로그 기록 실패가 원래 예외를 가림" 변형은 넣지 않는다: 리뷰 후 항상 감시가 같은 변조를
+    # 같은 사유로 다시 잡아 밖에서 구별되지 않는다 (response.md 참고)
+    (
+        REPO,
+        '    "**/pytest.toml", "**/.pytest.toml", "**/.pytest.ini",\n',
+        "",
+        "R6 pytest 9 설정 파일 허용",
+    ),
+    (
+        REPO,
+        "            except OSError as exc:\n                # 읽을 수 없는",
+        "            except ZeroDivisionError as exc:\n                # 읽을 수 없는",
+        "R6 지문 읽기 오류로 죽음",
+    ),
+    (
+        RUNNER,
+        "        except Exception:\n            return True",
+        "        except ZeroDivisionError:\n            return True",
+        "R6 지문 예외를 변조로 안 봄",
+    ),
+    (
+        "src/agentflow/agents/codex.py",
+        '            "--output-schema", str(schema_file),\n        ]  # fmt: skip',
+        '            "--output-schema", str(schema_file), "-o", str(schema_file) + ".last",\n'
+        "        ]  # fmt: skip",
+        "R6 Codex 최종 출력 파일 사용",
+    ),
+    (
+        RUNNER,
+        "                if request.defer_log and result.error",
+        "                if False and result.error",
+        "R6 리뷰어 오류 본문 즉시 기록",
+    ),
+    (
+        RUNNER,
+        "            if not hold and (tamper := guard()) is not None:",
+        "            if review_failure is None and (tamper := guard()) is not None:",
+        "R6 리뷰 오류 시 변조 확인 생략",
+    ),
+    (
+        RUNNER,
+        "            if (tamper := guard()) is not None:\n                # 앞 검사",
+        "            if False:\n                # 앞 검사",
+        "R6 검사 사이 감시 제거",
+    ),
+    (
+        RUNNER,
+        "                except GitError as exc:\n                    # 이 리뷰어만",
+        "                except ZeroDivisionError as exc:\n                    # 이 리뷰어만",
+        "R6 복사본 실패로 상대 리뷰 취소",
     ),
 ]
 

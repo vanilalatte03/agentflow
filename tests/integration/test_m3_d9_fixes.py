@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -18,12 +19,19 @@ from test_m3_cross_review_fixes import ACCEPTANCE, Tagged, only_task, ws_runner
 from test_worktree import GOOD_IMPL, writes
 
 from agentflow.agents.codex import CodexAdapter
-from agentflow.agents.fake import FakeAdapter
-from agentflow.domain.models import AgentRequest, AgentResult, AgentRole, ReviewOutput
+from agentflow.agents.fake import FakeAdapter, FakeReply
+from agentflow.domain.models import (
+    AgentRequest,
+    AgentResult,
+    AgentResultStatus,
+    AgentRole,
+    ReviewOutput,
+)
+from agentflow.domain.plan import RequirementSpec, TaskSpec
 from agentflow.git.repo import GitError, WorktreeManager, run_git
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner
 from agentflow.persistence.schema import Attempt, Verification
-from agentflow.quality.checks import python_quality_checks
+from agentflow.quality.checks import CheckSpec, python_quality_checks
 from agentflow.quality.suppressions import AddedLine, parse_unified_zero, scan
 from agentflow.testing.sample_repo import make_sample_repo
 from conftest import PASSING_CHECK, PY, implementer_ok, review, seed
@@ -286,3 +294,173 @@ async def test_claude_records_the_model_that_did_most_of_the_work(
     )  # fmt: skip
     out = await ClaudeCodeAdapter(executable=cli, log_dir=tmp_path / "l").run(request)
     assert out.model == "main-large"
+
+
+# ------------------------------------------------------------- 6회차 지적
+def test_unreadable_file_in_shared_git_changes_fingerprint_without_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6회차 A high: 공유 .git의 읽을 수 없는 파일이 지문 계산을 죽이지 않고 지문을 바꾼다.
+    root는 권한 000도 읽으므로 읽기 오류를 흉내 낸다."""
+    repo = make_sample_repo(tmp_path / "r", install_hook=False)
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    wt = manager.prepare("T-001", 3)
+    before = manager.integrity_fingerprint(wt)
+    planted = manager.common_dir / "zzz"
+    planted.write_text("x")
+    real_read = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self == planted:
+            raise PermissionError(13, "Permission denied")
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    after = manager.integrity_fingerprint(wt)
+    assert after != before
+
+
+async def test_fingerprint_failure_after_implementer_is_a_security_hold(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6회차 A high: 구현 뒤 지문 계산이 예외로 끝나면 실행 루프가 죽지 않고 보안 보류한다.
+    죽으면 고아 복구 뒤 다음 실행이 변조된 .git에서 git을 부른다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
+    workspace = runner._config.workspace  # pyright: ignore[reportPrivateUsage]
+    assert workspace is not None
+    real = workspace.integrity_fingerprint
+    calls = {"n": 0}
+
+    def flaky(wt: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] >= 2:  # 구현 직후부터
+            raise PermissionError(13, "Permission denied")
+        return real(wt)
+
+    monkeypatch.setattr(workspace, "integrity_fingerprint", flaky)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason and ".git" in task.hold_reason
+    assert fake.calls(A) == 0  # 리뷰 전에 멈췄다
+
+
+async def test_reviewer_error_text_reaches_db_only_after_the_round(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """6회차 B (AC-07.2 v3): 실패한 리뷰 호출의 오류 본문(CLI 출력 일부)은 상대 리뷰가 끝나기
+    전에 DB에 들어가지 않는다. 회차가 끝나면 실제 사유로 바뀐다."""
+    seeded = seed(sf)
+    crash = FakeReply(None, status=AgentResultStatus.ERROR, exit_code=1, error="CLI 출력 SECRET-77")
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [crash, review()], B: [review()]})
+    seen: list[list[str | None]] = []
+
+    @dataclass
+    class Peeking:
+        name: str = "fake"
+        is_fake_adapter: bool = True
+
+        async def run(self, request: AgentRequest) -> AgentResult:
+            await asyncio.sleep(0.3)  # A의 실패 호출이 끝난 뒤
+            with sf() as s:
+                seen.append([a.error for a in s.scalars(select(Attempt))])
+            return await fake.run(request)
+
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    adapters: dict[AgentRole, Any] = {IMPL: fake, A: fake, B: Peeking()}
+    await TaskRunner(sf, adapters, config).run_project(seeded.project_id)
+    assert only_task(sf).status == "verified"
+    assert seen and not any(e and "SECRET-77" in e for e in seen[0])
+    with sf() as s:
+        errors = [a.error for a in s.scalars(select(Attempt).where(Attempt.role == "reviewer_a"))]
+    assert any(e and "SECRET-77" in e for e in errors)
+
+
+async def test_review_error_and_tamper_in_same_round_is_still_a_hold(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6회차 B (AC-09.2 v3): 리뷰 단계 오류가 있어도 변조 확인을 건너뛰지 않는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    box: list[Path] = []
+
+    def touch(_req: AgentRequest) -> None:
+        (box[0] / "planted.txt").write_text("x\n")
+
+    runner, pid, repo = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[touch]),
+                                                 B: fake})  # fmt: skip
+    box.append(repo)
+
+    def boom(*_args: Any) -> None:
+        raise RuntimeError("시험: 리뷰 기록 실패")
+
+    monkeypatch.setattr(runner, "_flush_review_logs", boom)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason and "사용자 저장소" in task.hold_reason
+    # 검사 직전 감시도 같은 변조를 잡지만, 사유가 어느 단계에서 감지했는지 정확해야 한다
+    assert task.hold_reason.startswith("리뷰 중")
+    with sf() as s:
+        assert "check:pytest" not in {v.check_type for v in s.scalars(select(Verification))}
+
+
+async def test_log_flush_failure_does_not_hide_a_tamper_hold(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6회차 A: 변조로 멈추는 중에 로그 기록이 실패해도 보안 보류가 일반 오류로 바뀌지 않는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    box: list[Path] = []
+
+    def tamper(req: AgentRequest) -> None:
+        assert req.workdir
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 복사본 변경\n")
+        (box[0] / "planted.txt").write_text("x\n")
+
+    runner, pid, repo = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[tamper]),
+                                                 B: fake})  # fmt: skip
+    box.append(repo)
+
+    def boom(*_args: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(runner, "_flush_review_logs", boom)
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason
+
+
+async def test_guard_runs_between_checks(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """6회차 B: 앞 검사(pytest)가 실행한 코드가 복사본 밖을 바꾸면, 다음 검사의 복사본을
+    풀려고 git을 부르기 전에 보안 보류한다."""
+    target = tmp_path / "textkit" / "planted_by_test.txt"
+    attack = f"from pathlib import Path\nPath({str(target)!r}).write_text('x')\n"
+    later = CheckSpec("lint", [PY, "-c", "raise SystemExit(0)"], 30)
+    fake = FakeAdapter({IMPL: [writes({**GOOD_IMPL, "tests/unit/test_planted.py": attack})],
+                        A: [review()], B: [review()]})  # fmt: skip
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake},
+                               checks=[ACCEPTANCE, later])  # fmt: skip
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason and "검사 중" in task.hold_reason
+    with sf() as s:
+        assert "check:lint" not in {v.check_type for v in s.scalars(select(Verification))}
+
+
+async def test_workspace_gate_blocks_when_tools_are_not_installed(
+    sf: sessionmaker[Session], tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """6회차 B (AC-08.3): 실제 작업 공간의 표준 게이트에서, 도구가 없는 인터프리터면 차단된다.
+    시스템 파이썬 위치에 기대지 않고 도구 없는 가상환경을 직접 만든다."""
+    venv = tmp_path_factory.mktemp("bare") / "venv"
+    subprocess.run([PY, "-m", "venv", "--without-pip", str(venv)], check=True)  # noqa: S603
+    repo = make_sample_repo(tmp_path / "textkit", install_hook=False)
+    seeded = seed(sf, reqs=[RequirementSpec("S-01", "slugify", ["AC-1"])],
+                  tasks=[TaskSpec("T-001", "slugify", ["S-01"])], repo_path=str(repo))  # fmt: skip
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    config = RunnerConfig(
+        checks=python_quality_checks(str(venv / "bin" / "python")), workdir=tmp_path,
+        evidence_dir=tmp_path / "e", workspace=WorktreeManager(repo, tmp_path / "wt"),
+        allowed_paths=["textkit/**", "tests/unit/**"],
+    )  # fmt: skip
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"

@@ -43,6 +43,8 @@ ALWAYS_FORBIDDEN = [
     # 게이트 도구의 설정과 pytest 훅. 구현 에이전트가 게이트를 약하게 만들지 못하게 한다.
     # 바꿔야 하면 사람이 직접 한다 (M3 교차 리뷰 4회차 A, K26)
     "**/conftest.py", "**/pyproject.toml", "**/setup.cfg", "**/tox.ini", "**/pytest.ini",
+    # pytest 9는 pytest.toml, .pytest.toml, .pytest.ini도 읽는다 (6회차 A, 9.2.0에서 직접 확인)
+    "**/pytest.toml", "**/.pytest.toml", "**/.pytest.ini",
     "**/ruff.toml", "**/.ruff.toml", "**/pyrightconfig.json", "**/.bandit",
     "**/sitecustomize.py", "**/usercustomize.py", "**/*.pth",
 ]  # fmt: skip
@@ -231,10 +233,17 @@ class Snapshot:
 
 
 TOOL_CONFIG_NAMES = (
-    "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "ruff.toml", ".ruff.toml",
-    "pyrightconfig.json", ".bandit", "conftest.py",
+    "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "pytest.toml", ".pytest.toml",
+    ".pytest.ini", "ruff.toml", ".ruff.toml", "pyrightconfig.json", ".bandit", "conftest.py",
 )  # fmt: skip
 """검사 도구가 상위 디렉터리에서 찾아 읽는 설정 파일."""
+
+
+def _read_or_marker(path: Path) -> bytes:
+    try:
+        return path.read_bytes() if path.is_file() else b"<missing>"
+    except OSError as exc:
+        return b"<unreadable:" + str(exc.errno).encode() + b">"
 
 
 def config_in_ancestors(path: Path) -> list[Path]:
@@ -299,12 +308,14 @@ class WorktreeManager:
                     body = b"D"
             except FileNotFoundError:
                 continue  # 읽는 사이 사라진 파일 (K17)
+            except OSError as exc:
+                # 읽을 수 없는 파일(권한 000 등)이 생기면 예외로 죽지 않고 지문을 바꾼다. 죽으면
+                # 고아 복구 뒤 다음 실행이 변조된 .git에서 git을 부르게 된다 (6회차 A high)
+                body = b"E" + str(exc.errno).encode()
             h.update(str(rel).encode() + b"\0" + body)
-        pointer = wt.path / ".git"
-        h.update(b"POINTER" + (pointer.read_bytes() if pointer.is_file() else b"<missing>"))
+        h.update(b"POINTER" + _read_or_marker(wt.path / ".git"))
         # 기준 SHA 메타 파일도 에이전트가 쓸 수 있는 위치에 있다 (K19 재리뷰 A high).
-        meta = self.root / f"{wt.path.name}.base"
-        h.update(b"META" + (meta.read_bytes() if meta.is_file() else b"<missing>"))
+        h.update(b"META" + _read_or_marker(self.root / f"{wt.path.name}.base"))
         return h.hexdigest()
 
     def prepare(self, task_key: str, baseline_version: int) -> Worktree:

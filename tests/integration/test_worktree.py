@@ -128,6 +128,10 @@ def test_hook_marker_works_when_hooks_run(repo: Path) -> None:
         ("textkit/pyrightconfig.json", False),
         ("textkit/sitecustomize.py", False),
         ("textkit/evil.pth", False),
+        # pytest 9가 읽는 설정 파일 (6회차 A, 9.2.0에서 실제로 읽는 것을 확인)
+        ("textkit/pytest.toml", False),
+        ("textkit/.pytest.toml", False),
+        ("tests/unit/.pytest.ini", False),
     ],
 )
 def test_allowed_paths(path: str, allowed: bool) -> None:

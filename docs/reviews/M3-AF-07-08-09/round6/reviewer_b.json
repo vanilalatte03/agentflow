@@ -1,0 +1,95 @@
+{
+  "_meta": {
+    "commit_sha": "ebb113307d83ebab37dee3ab94343dc1bab0127a",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 561615,
+      "cached_input_tokens": 485120,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3687,
+      "reasoning_output_tokens": 639
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 92963,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "ebb113307d83ebab37dee3ab94343dc1bab0127a",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-07.2",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 108,
+        "description": "Codex CLI가 최종 리뷰 본문을 회차 종료 전에 임시 파일에 쓴다. v3의 디스크 기록 제한은 임시 파일에도 적용된다.",
+        "evidence": "build_argv는 defer_log와 관계없이 `-o`를 전달한다. run은 136~161행에서 `last.txt`를 출력 대상으로 지정하고 읽는다. 164~172행의 지연 처리는 증거 로그에만 적용된다. tests/fixtures/fake_codex.py:52도 최종 응답을 파일로 쓰지만 tests/integration/test_m3_d9_fixes.py:47은 지정된 로그 디렉터리만 검사한다.",
+        "suggested_test": "상대 리뷰를 대기시킨 상태에서 Codex CLI 호출을 수행하고, 최종 응답 표식이 회차 종료 전에는 임시 출력 파일이나 증거 로그에 기록되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-07.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 790,
+        "description": "실패한 리뷰 호출의 CLI 출력 일부가 상대 리뷰가 끝나기 전에 DB에 저장된다.",
+        "evidence": "Claude 어댑터는 src/agentflow/agents/claude_code.py:201에서 CLI 응답의 `result` 본문 일부를 오류에 넣는다. Codex도 src/agentflow/agents/codex.py:205~213에서 stderr와 오류 이벤트 일부를 오류에 넣는다. `_call_agent`는 회차 단위 기록보다 먼저 개별 호출의 `result.error`를 커밋한다.",
+        "suggested_test": "고유한 표식을 포함한 CLI 실패 응답과 대기 중인 상대 리뷰를 조합한다. 회차 종료 전 `Attempt.error`에 표식이 없고 종료 후에만 역할별 오류 증거에 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-07.3",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 891,
+        "description": "한 리뷰어의 복사본 준비가 실패하면 이미 완료된 상대 리뷰의 결과도 스키마 검증을 거친 역할별 레코드로 저장되지 않을 수 있다.",
+        "evidence": "TaskGroup이 예외로 종료되면 896행에서 원문 로그는 기록하지만 예외가 전파되어 897~944행의 스키마·신원 검증과 `Review` 저장은 건너뛴다. 먼저 완료된 호출은 787행에서 `succeeded`로 기록될 수 있다.",
+        "suggested_test": "B가 유효한 결과를 반환한 뒤 A의 재시도 복사본 준비를 실패시킨다. B의 역할·SHA·검증 상태가 별도 `Review` 행에 남고 작업은 검증되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 893,
+        "description": "수정 회차에서 한 리뷰어의 복사본 준비 오류가 정상 진행 중인 상대 리뷰까지 취소한다. 이 경로는 보안 보류 예외에 해당하지 않는다.",
+        "evidence": "847행의 내보내기 예외가 TaskGroup으로 전파되면 상대 호출도 취소된다. tests/integration/test_m3_cross_review_fixes.py:264~277은 A의 재시도용 복사본 준비가 실패할 때 B가 취소되는 동작을 명시적으로 기대한다. 369~394행은 이후 자동 검증을 실행하지만 취소된 리뷰를 완료하지 않는다.",
+        "suggested_test": "첫 회차의 결함을 수정한 뒤 A 복사본 준비에만 일반 I/O 오류를 주입한다. B가 끝까지 실행되고 설정된 검사 전체가 실행되며 작업은 차단되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 378,
+        "description": "리뷰 오류와 작업 공간 변조가 같은 회차에서 발생하면 변조 확인을 건너뛰고 다음 Git 호출에 진입한다. 검사 사이에도 같은 무결성 확인 공백이 있다.",
+        "evidence": "일반 리뷰 오류가 `review_failure`를 채우면 378행의 `guard()`가 실행되지 않는다. 394행은 자동 검증으로 진입하고, 1043~1057행은 검사마다 Git 기반 스냅샷 내보내기를 실행한다. 다음 무결성 확인은 모든 검사 뒤인 395행에 있다. tests/integration/test_m3_d9_fixes.py:93~113은 단독 변조 뒤 pytest 행 부재만 확인한다.",
+        "suggested_test": "일반 리뷰 오류와 공유 Git 메타데이터 변경을 같은 회차에 주입하는 경우와, 첫 검사에서 메타데이터가 변경되는 경우를 테스트한다. 두 경우 모두 이후 Git 호출이 없고 리뷰 무효 및 보류가 기록되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AC-08.3",
+        "file": "tests/integration/test_quality_gate_fixtures.py",
+        "line": 80,
+        "description": "필수 도구 미설치 경로의 테스트가 실행 환경에 의존하며 실제 작업 공간의 표준 게이트에서 한 도구만 빠지는 경우를 직접 검증하지 않는다.",
+        "evidence": "이 테스트는 `/usr/bin/python3.12` 유무에 따라 건너뛰고 `run_checks` 결과에서 한 건 이상의 실패만 확인한다. tests/e2e/test_vertical_slice.py:285~296은 별도의 단일 실행 파일 미존재 경로에서 `blocked`를 확인한다.",
+        "suggested_test": "필수 모듈 하나만 빠진 임시 Python 환경과 Git fixture로 표준 TaskRunner를 실행한다. 나머지 검사 결과도 저장되고 작업이 필수 도구 미설치 사유로 차단되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

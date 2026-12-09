@@ -116,3 +116,17 @@ async def test_requested_model_is_recorded(tmp_path: Path, monkeypatch: pytest.M
     argv: list[str] = json.loads(rec.read_text())["argv"]
     assert argv[argv.index("-m") + 1] == "gpt-x"
     assert out.model == "gpt-x"
+
+
+async def test_final_message_comes_from_stdout_not_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """6회차 A, B (AC-07.2 v3): `-o` 파일을 쓰지 않는다. 최종 리뷰가 회차 중에 디스크에
+    남지 않게, stdout의 마지막 agent_message에서 읽는다."""
+    rec = tmp_path / "rec.json"
+    monkeypatch.setenv("FAKE_CODEX_RECORD", str(rec))
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", "ok_review")
+    out = await adapter(tmp_path).run(request(workdir=str(tmp_path)))
+    argv: list[str] = json.loads(rec.read_text())["argv"]
+    assert "-o" not in argv and "--output-last-message" not in argv
+    assert validate_output(out, ReviewOutput).commit_sha == "abc123"

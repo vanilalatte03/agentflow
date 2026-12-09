@@ -10,6 +10,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -237,25 +238,29 @@ async def test_reviewer_inputs_carry_nothing_from_earlier_reviews(
     assert "ALPHA-7731" in impl[1] and "BRAVO-9124" in impl[1]  # 구현 에이전트에는 둘 다 간다
 
 
-async def test_cancelled_reviewer_attempt_is_not_left_running(
+async def test_copy_failure_of_one_reviewer_does_not_cancel_the_other(
     sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A2: 한 리뷰어의 재시도 준비가 실패해 다른 리뷰어가 취소돼도 running으로 남지 않는다."""
+    """6회차 B (AC-07.3, AC-09.2): 한 리뷰어의 재시도 복사본 준비가 실패해도 상대 리뷰는
+    끝까지 돌고 검증되어 역할별로 저장된다. 이 수정본의 검사도 실행한 뒤 차단한다.
+
+    이전 기대(상대 리뷰어 취소)는 6회차 지적으로 바뀌었다. 취소 경로는 아래 테스트가 본다.
+    """
     seeded = seed(sf)
     crash = FakeReply(None, status=AgentResultStatus.ERROR, exit_code=1, error="transient")
-    fake = FakeAdapter({IMPL: [implementer_ok()], A: [crash, review()]})
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [crash, review()], B: [review()]})
 
     @dataclass
-    class Delayed:  # B가 시작한 뒤에 A가 실패하도록 한 번 양보한다
+    class Delayed:  # A가 실패한 뒤에도 B가 아직 돌고 있도록 B를 늦춘다
         name: str = "fake"
         is_fake_adapter: bool = True
 
         async def run(self, request: AgentRequest) -> AgentResult:
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.3)
             return await fake.run(request)
 
     config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
-    adapters: dict[AgentRole, Any] = {IMPL: fake, A: Delayed(), B: SlowReviewer()}
+    adapters: dict[AgentRole, Any] = {IMPL: fake, A: fake, B: Delayed()}
     runner = TaskRunner(sf, adapters, config)
     calls = {"n": 0}
 
@@ -267,14 +272,44 @@ async def test_cancelled_reviewer_attempt_is_not_left_running(
 
     monkeypatch.setattr(runner, "_export", export)
     await runner.run_project(seeded.project_id)
-    assert only_task(sf).status == "blocked"
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason
+    assert "복사본 준비 실패" in task.blocked_reason
+    with sf() as s:
+        b_reviews = list(s.scalars(select(Review).where(Review.role == "reviewer_b")))
+        statuses = [a.status for a in s.scalars(select(Attempt))]
+        assert list(s.scalars(select(Verification)))  # 검사는 실행되었다
+    assert [r.valid for r in b_reviews] == [True]
+    assert not {"intent", "running"} & set(statuses)
+
+
+async def test_cancelled_reviewer_attempt_is_not_left_running(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """A2: 변조 감지로 TaskGroup이 상대 리뷰어를 취소해도 그 시도가 running으로 남지 않는다."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()]})
+    box: list[Path] = []
+
+    def tamper(req: AgentRequest) -> None:
+        assert req.workdir
+        (Path(req.workdir) / "textkit" / "slug.py").write_text("# 복사본 변경\n")  # 재시도 유도
+        (box[0] / "planted.txt").write_text("x\n")  # 재시도 직전 감시에 걸림
+
+    SlowReviewer.cancelled = False
+    runner, pid, repo = ws_runner(sf, tmp_path, {IMPL: fake, A: Tagged(fake, before=[tamper]),
+                                                 B: SlowReviewer()})  # fmt: skip
+    box.append(repo)
+    started = time.monotonic()
+    await runner.run_project(pid)
+    assert time.monotonic() - started < 20
+    assert SlowReviewer.cancelled
+    task = only_task(sf)
+    assert task.status == "blocked" and task.hold_reason
     with sf() as s:
         statuses = [a.status for a in s.scalars(select(Attempt))]
         b_attempt = s.scalars(select(Attempt).where(Attempt.role == "reviewer_b")).one()
     assert not {"intent", "running"} & set(statuses)
     assert b_attempt.error and "취소" in b_attempt.error
-    with sf() as s:  # 3회차 B (AC-09.2): 복사본 준비가 실패해도 이 수정본의 검사는 실행한다
-        assert list(s.scalars(select(Verification)))
 
 
 # ------------------------------------------------------------- AF-08

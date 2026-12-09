@@ -29,7 +29,7 @@ def main() -> int:
             "argv": argv, "stdin": prompt, "cwd": os.getcwd(),
             "schema": json.loads(Path(schema_path).read_text()),
         }))  # fmt: skip
-    last = Path(argv[argv.index("-o") + 1])
+    last = Path(argv[argv.index("-o") + 1]) if "-o" in argv else None
     scenario = os.environ.get("FAKE_CODEX_SCENARIO", "ok_review")
     start = prompt.find("{")
     data: dict[str, Any] = {}
@@ -49,7 +49,8 @@ def main() -> int:
              "commit_sha": data.get("commit_sha", ""), "verdict": "pass", "findings": []}
             if scenario == "ok_review" else {"unexpected": True}
         )  # fmt: skip
-        last.write_text(json.dumps(body, ensure_ascii=False))
+        if last is not None:
+            last.write_text(json.dumps(body, ensure_ascii=False))
         emit(
             {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(body)}}
         )

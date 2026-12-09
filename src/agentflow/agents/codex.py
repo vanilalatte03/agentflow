@@ -101,11 +101,14 @@ class CodexAdapter:
     name: str = "codex_cli"
     _version: str | None = None
 
-    def build_argv(self, request: AgentRequest, schema_file: Path, last_file: Path) -> list[str]:
+    def build_argv(self, request: AgentRequest, schema_file: Path) -> list[str]:
+        # `-o 파일`을 쓰지 않는다. 최종 리뷰가 회차 중에 디스크에 남으면 같은 사용자로 도는
+        # 다른 리뷰어가 읽을 수 있다 (AC-07.2 v3, 6회차 A, B). 최종 메시지는 stdout의
+        # JSON 이벤트(item.completed, agent_message)에서 읽는다.
         argv = [
             *self.executable, "exec", "--json", "--ephemeral",
             "--sandbox", "read-only", "--skip-git-repo-check",
-            "--output-schema", str(schema_file), "-o", str(last_file),
+            "--output-schema", str(schema_file),
         ]  # fmt: skip
         if request.workdir:
             argv += ["-C", request.workdir]
@@ -135,12 +138,11 @@ class CodexAdapter:
         cli_version = await self.version()
         with tempfile.TemporaryDirectory(prefix="agentflow-codex-") as tmp:
             schema_file = Path(tmp) / "schema.json"
-            last_file = Path(tmp) / "last.txt"
             schema_file.write_text(json.dumps(to_strict_schema(request.output_schema)))
             prompt = f"{CHARTERS[request.role]}\n\n{request.prompt}"
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    *self.build_argv(request, schema_file, last_file),
+                    *self.build_argv(request, schema_file),
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -158,8 +160,8 @@ class CodexAdapter:
                     os.killpg(proc.pid, signal.SIGKILL)
                 await proc.wait()
                 raise
-            final = last_file.read_text(encoding="utf-8") if last_file.exists() else None
         stdout = out_b.decode(errors="replace")
+        final = final_agent_message(stdout)
         stderr = err_b.decode(errors="replace")
         log_path = (
             None
@@ -265,3 +267,23 @@ def _log_body(prompt: str, stdout: str, stderr: str) -> str:
         f"# stdout (마스킹, 최대 64KB)\n{bounded(redact(stdout))}\n"
         f"# stderr (마스킹, 최대 64KB)\n{bounded(redact(stderr))}\n"
     )
+
+
+def final_agent_message(stdout: str) -> str | None:
+    """JSONL 이벤트 중 마지막 agent_message 본문. 실제 출력으로 확인한 형식이다
+    (codex-cli 0.174.0, docs/evidence/m3/real-run-20261209T081245Z의 리뷰 B 로그)."""
+    final: str | None = None
+    for line in stdout.splitlines():
+        try:
+            event: object = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        ev = cast(dict[str, Any], event)
+        item: object = ev.get("item")
+        if ev.get("type") == "item.completed" and isinstance(item, dict):
+            it = cast(dict[str, Any], item)
+            if it.get("type") == "agent_message" and isinstance(it.get("text"), str):
+                final = it["text"]
+    return final

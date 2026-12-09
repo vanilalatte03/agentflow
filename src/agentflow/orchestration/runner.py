@@ -147,6 +147,13 @@ class RunnerConfig:
 
 
 @dataclass(frozen=True)
+class _Hold:
+    """보안 보류 사유. git을 더 부르지 않고 멈춘다."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class _Snap:
     sha: str
 
@@ -315,7 +322,7 @@ class TaskRunner:
                 self._implementer_prompt(ctx, feedback),
                 workdir=workdir,
             )
-            if git_before is not None and self._integrity(wt) != git_before:
+            if git_before is not None and self._integrity_changed(wt, git_before):
                 # 공유 .git(config, hooks, refs 등)이 바뀌었다. 심어진 설정이 실행되지 않도록
                 # git을 한 번도 부르지 않고 차단한다. 되돌리지도 않는다 (사람 확인 필요, K10).
                 return self._block(
@@ -375,7 +382,7 @@ class TaskRunner:
                 review_failure = review_failure or bounded(
                     redact(f"리뷰 단계 오류: {type(exc0).__name__}: {exc0}"), 1000
                 )
-            if review_failure is None and (tamper := guard()) is not None:
+            if not hold and (tamper := guard()) is not None:  # 리뷰 오류가 있어도 본다 (6회차 B)
                 review_failure, hold = f"리뷰 중 {tamper} (보안)", True
             if hold and review_failure is not None:
                 # 이미 끝난 이 수정본의 리뷰 호출과 저장된 리뷰도 무효다 (AC-07.4, 2, 3회차 B).
@@ -391,11 +398,15 @@ class TaskRunner:
             is_fake = impl_result.is_fake or reviews_fake
             # 리뷰 결과와 관계없이 모든 수정본에 자동 검증 전체를 실행한다 (AC-09.2).
             # 리뷰에서 결함이 나와도 검사 결과를 함께 피드백으로 준다.
-            gate = await self._validate(run_id, ctx, sha, is_fake)
-            if (tamper := guard()) is not None:
-                # 검사(pytest)는 구현 코드를 실행한다. 그 코드가 복사본 밖을 바꿨는지 본다.
-                # 다음 반복의 git 호출 전에 확인해야 기준선에 흡수되지 않는다 (3회차 A)
-                reason = f"검사 중 {tamper} (보안)"
+            gate = await self._validate(run_id, ctx, sha, is_fake, guard)
+            # 검사(pytest)는 구현 코드를 실행한다. 그 코드가 복사본 밖을 바꿨는지 본다.
+            # 다음 반복의 git 호출 전에 확인해야 기준선에 흡수되지 않는다 (3회차 A)
+            if isinstance(gate, _Hold):
+                reason: str | None = gate.reason
+            else:
+                tamper = guard()
+                reason = f"검사 중 {tamper} (보안)" if tamper is not None else None
+            if reason is not None:
                 self._invalidate_reviews(ctx.task_id, sha, reason, review_attempts)
                 return self._block(run_id, task_id, reason, hold=True)
             if env_error is not None:
@@ -446,6 +457,14 @@ class TaskRunner:
                 continue
             return self._mark_verified(run_id, ctx, sha, is_fake, dep_snapshot)
 
+    def _integrity_changed(self, wt: Worktree | None, before: str) -> bool:
+        """지문이 달라졌거나 계산할 수 없으면 참. 예외로 실행 루프가 죽으면 고아 복구 뒤
+        다음 실행이 변조된 .git에서 git을 부르게 되므로 예외도 변조로 본다 (6회차 A high)."""
+        try:
+            return self._integrity(wt) != before
+        except Exception:
+            return True
+
     def _tamper_guard(self, wt: Worktree | None) -> Callable[[], str | None]:
         """지금 상태를 기준으로 잡고, 호출하면 그 뒤 변경 사유를 돌려주는 함수를 만든다."""
         git_before = self._integrity(wt)
@@ -453,13 +472,16 @@ class TaskRunner:
         wt_before = tree_hash(wt.path) if wt is not None else None
 
         def check() -> str | None:
-            if git_before is not None and self._integrity(wt) != git_before:
+            if git_before is not None and self._integrity_changed(wt, git_before):
                 return "공유 .git 변경 감지"
-            if user_before is not None and self._user_repo_state() != user_before:
-                return "사용자 저장소 변경 감지"
-            # 리뷰어가 구현 worktree에 쓰면 다음 스냅샷에 섞인다 (2회차 A)
-            if wt is not None and tree_hash(wt.path) != wt_before:
-                return "구현 worktree 변경 감지"
+            try:
+                if user_before is not None and self._user_repo_state() != user_before:
+                    return "사용자 저장소 변경 감지"
+                # 리뷰어가 구현 worktree에 쓰면 다음 스냅샷에 섞인다 (2회차 A)
+                if wt is not None and tree_hash(wt.path) != wt_before:
+                    return "구현 worktree 변경 감지"
+            except Exception as exc:  # 감시가 실패하면 변조로 본다 (6회차 A)
+                return f"감시 중 오류 {type(exc).__name__} (변조 의심)"
             return None
 
         return check
@@ -787,7 +809,12 @@ class TaskRunner:
             a.status = "succeeded" if result.status is AgentResultStatus.COMPLETED else "failed"
             a.ended_at = utcnow()
             a.exit_code = result.exit_code
-            a.error = result.error
+            # 리뷰어 오류 본문에는 CLI 출력 일부가 들어 있다. 회차가 끝난 뒤에 쓴다 (6회차 B)
+            a.error = (
+                "실행 실패 (상세는 리뷰 회차 종료 후 기록)"
+                if request.defer_log and result.error
+                else result.error
+            )
             a.is_fake = result.is_fake
             a.usage_json = (
                 bounded(redact(json.dumps(result.usage, ensure_ascii=False)), 8192)
@@ -844,7 +871,21 @@ class TaskRunner:
                     raise WorkspaceTamperedError(reason)
                 # git과 전체 해시는 동기 작업이라 스레드에서 돌린다. 다른 리뷰어의 파이프
                 # 읽기와 하트비트를 막지 않기 위함이다 (2회차 A).
-                copy_dir = await self._export_async(sha)
+                try:
+                    copy_dir = await self._export_async(sha)
+                except WorkspaceTamperedError:
+                    raise
+                except GitError as exc:
+                    # 이 리뷰어만 실패로 끝낸다. 상대 리뷰어를 취소하지 않아야 이미 진행 중인
+                    # 리뷰가 끝까지 돌고 역할별로 저장된다 (AC-07.3, AC-09.2, 6회차 B)
+                    adapter = self._adapters[role]
+                    result = AgentResult(
+                        status=AgentResultStatus.ERROR, raw_output=None,
+                        error=f"리뷰 복사본 준비 실패: {exc}", adapter=adapter.name,
+                        is_fake=bool(getattr(adapter, "is_fake_adapter", False)),
+                    )  # fmt: skip
+                    attempt_id, tampered = 0, None
+                    break
                 try:
                     before = await asyncio.to_thread(tree_hash, copy_dir) if copy_dir else None
                     result, attempt_id = await self._call_agent(
@@ -852,8 +893,7 @@ class TaskRunner:
                     )
                     if attempt_log is not None:
                         attempt_log.append(attempt_id)
-                    if result.log_text is not None:
-                        pending_logs.append((role, attempt_id, result.log_text))
+                    pending_logs.append((role, attempt_id, result.log_text, result.error))
                     try:
                         changed = copy_dir is not None and (
                             await asyncio.to_thread(tree_hash, copy_dir) != before
@@ -887,19 +927,27 @@ class TaskRunner:
                 raise RuntimeError("리뷰어 호출 결과가 없다")
             return role, result, attempt_id, tampered
 
-        pending_logs: list[tuple[AgentRole, int, str]] = []
+        pending_logs: list[tuple[AgentRole, int, str | None, str | None]] = []
         try:
             async with asyncio.TaskGroup() as tg:
                 tasks = [tg.create_task(one(r)) for r in REVIEWER_ROLES]
-        finally:
-            # 두 리뷰어가 모두 끝난 뒤에만 리뷰 출력을 역할별 디렉터리에 쓴다 (D9 Q1)
-            self._flush_review_logs(ctx, pending_logs)
+        except BaseException:
+            # 원래 예외(예: 변조 감지)를 가리지 않게 기록 실패는 삼킨다 (6회차 A)
+            with contextlib.suppress(Exception):
+                self._flush_review_logs(ctx, pending_logs)
+            raise
+        # 두 리뷰어가 모두 끝난 뒤에만 리뷰 출력과 오류 본문을 기록한다 (D9 Q1, 6회차 B)
+        self._flush_review_logs(ctx, pending_logs)
         outcomes = [t.result() for t in tasks]
         parsed: dict[AgentRole, ReviewOutput | InvalidReview] = {}
         env_error: str | None = None
         with self._sf.begin() as s:
             for role, result, attempt_id, tampered in [*records, *outcomes]:
                 final = (role, result, attempt_id, tampered) in outcomes
+                if attempt_id == 0:  # 호출 전에 복사본 준비가 실패했다. 기록할 호출이 없다
+                    parsed[role] = InvalidReview(result.error or "리뷰 복사본 준비 실패")
+                    env_error = env_error or f"{role.value} {result.error}"
+                    continue
                 review = self._parse(result, ReviewOutput)
                 item: ReviewOutput | InvalidReview
                 if tampered is not None:
@@ -976,17 +1024,27 @@ class TaskRunner:
         return evaluate_reviews(parsed), env_error, any_fake
 
     def _flush_review_logs(
-        self, ctx: _TaskContext, logs: Sequence[tuple[AgentRole, int, str]]
+        self, ctx: _TaskContext, logs: Sequence[tuple[AgentRole, int, str | None, str | None]]
     ) -> None:
         if not logs:
             return
         with self._sf.begin() as s:
-            for role, attempt_id, text in logs:
+            for role, attempt_id, text, error in logs:
+                attempt = s.get_one(Attempt, attempt_id)
+                if (
+                    error
+                    and attempt.status == "failed"
+                    and attempt.error
+                    and (attempt.error.startswith("실행 실패 (상세는"))
+                ):
+                    attempt.error = bounded(redact(error), 1000)
+                if text is None:
+                    continue
                 folder = self._config.evidence_dir / ctx.key / "review-logs" / role.value
                 folder.mkdir(parents=True, exist_ok=True)
                 path = folder / f"attempt-{attempt_id}.log"
                 path.write_text(text, encoding="utf-8")
-                s.get_one(Attempt, attempt_id).log_path = str(path)
+                attempt.log_path = str(path)
 
     def _scan_suppressions(self, wt: Worktree | None, sha: str) -> Suppressions | None:
         if wt is None or self._config.workspace is None:
@@ -1026,8 +1084,13 @@ class TaskRunner:
         return bad.reason if bad is not None else None
 
     async def _validate(
-        self, run_id: int, ctx: _TaskContext, sha: str, is_fake: bool
-    ) -> list[Finding] | str | None:
+        self,
+        run_id: int,
+        ctx: _TaskContext,
+        sha: str,
+        is_fake: bool,
+        guard: Callable[[], str | None] = lambda: None,
+    ) -> list[Finding] | str | _Hold | None:
         """None = 통과, list = 실패 결함, str = 검사 환경 오류 사유 (도구 없음, 복사본 준비 실패).
 
         작업 공간이 있으면 검사마다 스냅샷 SHA를 새로 풀어 낸 복사본에서 실행한다.
@@ -1041,6 +1104,10 @@ class TaskRunner:
         results: list[CheckResult] = []
         copy_error: str | None = None
         for spec in self._config.checks:
+            if (tamper := guard()) is not None:
+                # 앞 검사(pytest)가 실행한 코드가 복사본 밖을 바꿨으면, 다음 복사본을 풀려고
+                # git을 부르기 전에 멈춘다 (6회차 B). 실행한 검사 결과는 저장하지 않는다.
+                return _Hold(f"검사 중 {tamper} (보안)")
             try:
                 cwd = await self._export_async(sha)
             except GitError as exc:

@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "commit_sha": "ebb113307d83ebab37dee3ab94343dc1bab0127a",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 23,
+    "duration_ms": 136086,
+    "estimated_list_cost_usd": 1.1195428,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "ebb113307d83ebab37dee3ab94343dc1bab0127a",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/git/repo.py",
+        "line": 45,
+        "description": "ALWAYS_FORBIDDEN is meant to stop the implementer from editing gate tool config files (K26). It lists pytest.ini, pyproject.toml, tox.ini and setup.cfg. It does not list the config files that newer pytest also reads: `pytest.toml` / `.pytest.toml`, added in pytest 9, and the hidden `.pytest.ini`. uv.lock pins pytest 9.2.0. If allowed_paths covers the repo root (for example `**`), the implementer can add `pytest.toml` with `addopts = \"--deselect tests/test_x.py::test_failing\"` or a changed `testpaths`. The pytest check then passes and the automatic gate is bypassed. suppressions.py only scans added *.py lines, so this change is not caught there either. Caveat: I could not confirm from this snapshot that pytest 9 reads pytest.toml (there is no installed package to inspect). The finding rests on the pytest 9 changelog and needs confirming.",
+        "evidence": "repo.py:45-47 forbidden list: conftest.py, pyproject.toml, setup.cfg, tox.ini, pytest.ini, ruff.toml, .ruff.toml, pyrightconfig.json, .bandit. TOOL_CONFIG_NAMES (repo.py:233-236) has the same gap. uv.lock:318-319 pytest 9.2.0.",
+        "suggested_test": "Add a failing test plus `pytest.toml` (`[pytest]\\naddopts = \"--deselect ...\"`) in the fixture repo. Check that the snapshot fails on allowed paths, or that the gate still fails. Do the same for `.pytest.ini`.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/git/repo.py",
+        "line": 293,
+        "description": "integrity_fingerprint catches only FileNotFoundError. An implementer running as a normal OS user can put an unreadable file (mode 000) in the shared .git, for example `.git/zzz`, and also plant `core.fsmonitor` in `.git/config`. Then `self._integrity(wt)` at runner.py:318 raises PermissionError instead of returning a different fingerprint. The exception is not caught in run_task, so run_project dies and the task is left in RUNNING. The next run's recover_orphans moves it to PENDING, then READY, then claim. `_prepare_workspace` then calls `prepare` and `is_dirty`, which runs `git status` on the tampered .git, so the planted command runs. This defeats the premise of the AC-09.2 exception (on suspected tampering, hold and never call git again; K10). The guard() calls at runner.py:378 and :395 sit outside the try block in the same way, and also include git calls (`_user_repo_state`), so a GitError there also crashes the loop. Running as root bypasses file permissions, so this does not reproduce as root.",
+        "evidence": "repo.py:293-301 `except FileNotFoundError: continue` (PermissionError not handled). runner.py:318 `self._integrity(wt) != git_before` is not wrapped in try. Orphan recovery at runner.py:234 and the prepare→is_dirty git call at repo.py:319.",
+        "suggested_test": "As a non-root user, chmod a file in common_dir to 000 inside the fake implementer, then check that the task ends as a hold BLOCKED and that git is not called afterward. Simplest fix: treat any OSError in integrity_fingerprint as a fingerprint mismatch (or an error marker).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 108,
+        "description": "The v3 wording of AC-07.2 says review output is not written to disk before the review round ends. CodexAdapter passes `-o last_file`, so the Codex CLI writes its final review output to `/tmp/agentflow-codex-*/last.txt`, a temp directory any process of the same user can read, before the other reviewer has finished. defer_log only delays the orchestrator's log file. The output file itself still lands on disk mid-round. A Claude reviewer with Read/Glob can read `/tmp`. The file lives only from the end of the Codex run until the TemporaryDirectory exits, so the practical window is very short. It is still a violation of the AC as literally written. Possible fixes: take the final message from stdout JSON events instead, or put the -o target on a non-disk / per-reviewer-isolated path. Otherwise, record this in the AC interpretation.",
+        "evidence": "codex.py:108 `\"--output-schema\", str(schema_file), \"-o\", str(last_file)`. codex.py:136-161 tempfile.TemporaryDirectory then last_file.read_text. The reviewer runs in parallel with the other reviewer under TaskGroup (runner.py:892).",
+        "suggested_test": "Use a fake codex executable that writes to the -o path and then waits. Check whether the file is visible while the other reviewer is still running.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 894,
+        "description": "`_flush_review_logs` runs inside `finally`. If it raises (disk full, permissions, DB error), it replaces the original exception from the TaskGroup (for example WorkspaceTamperedError). The `except* WorkspaceTamperedError` branch (line 367) then misses it and the hold path is skipped. The plain Exception branch then handles it as an ordinary environment error, and the review copies and checks keep running.",
+        "evidence": "runner.py:891-896 try/finally: self._flush_review_logs(...)",
+        "suggested_test": "Make evidence_dir unwritable and raise WorkspaceTamperedError in round 2. Check that the task still ends as a hold.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
