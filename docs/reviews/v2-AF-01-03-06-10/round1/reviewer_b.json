@@ -1,0 +1,98 @@
+{
+  "_meta": {
+    "commit_sha": "296517f83a73559b5690be61d15332baecd17f32",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 30,
+    "duration_ms": 112929,
+    "estimated_list_cost_usd": 1.1763944,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "v2-AF-01-03-06-10",
+    "commit_sha": "296517f83a73559b5690be61d15332baecd17f32",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 732,
+        "description": "AC-10.4 is not met. The integration marker is checked per (task, SHA), not per task. Suppose the process dies after the Integration marker commits (lines 743-752) but before _mark_verified (line 355). The task is left in INTEGRATING. On restart, recover_orphans (lines 1005-1020) moves it to PENDING through ORPHAN_RECOVERED, ignoring the marker. It then becomes READY and reruns from the implementer. In workspace mode, WorktreeManager.snapshot (repo.py:330-337) makes a new commit whenever the implementer changes anything, so the SHA is new. _integrate then finds no marker for that SHA and calls integrator.integrate a second time. So a task that already has an integration marker gets integrated again after restart, and it also pays for the implementer and reviewer calls again. Recovery should check for an existing Integration row and resume that task by finishing verification (or keep the same SHA) instead of reimplementing it.",
+        "evidence": "runner.py:734-739 looks up Integration by task_id AND commit_sha. runner.py:1011-1018 recovers INTEGRATING tasks with no Integration lookup. The only AC-10.4 test, tests/e2e/test_vertical_slice.py:407-428, is marked '(부분)', has no crash, and forces the same SHA with a fixed 'fixed-sha'.",
+        "suggested_test": "Use an integrator that SIGKILLs the child process (or raises before _mark_verified) right after the Integration row commits. Restart with run_project, let the implementer make an extra change so a new SHA appears, and assert integrator.calls == 1 and that Integration has one row for the task.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_persistence.py",
+        "line": 135,
+        "description": "AC-10.3 asks for evidence from a concurrent-request test, and there is none. test_only_one_active_attempt_per_task_role inserts rows one after another and its own docstring says '(부분)'. No test in tests/ starts two runners or two claims on the same task at the same time (searching for gather, Thread or concurrent finds nothing for attempts or claims). Also, the index ux_one_active_attempt_per_task_role (schema.py:175-181) is keyed on (task_id, role). That allows two active attempts on one task (reviewer_a and reviewer_b), and the test explicitly allows it (lines 153-159). The AC text says 'no two active attempts for the same task'. The per-role reading fits parallel reviews (AC-07.2), but it is a narrower interpretation of the baseline wording that was never approved. The baseline should be clarified (baseline_version bump), or the constraint should be per task.",
+        "evidence": "schema.py:8 says '같은 작업, 같은 역할의 활성 attempt는 하나'. requirements.md:96 says '같은 작업에 활성 attempt가 두 개 생길 수 없다 (DB 제약, 동시 요청 테스트)'.",
+        "suggested_test": "Run two TaskRunner.run_project calls at the same time with asyncio.gather, or two processes, on the same project and the same DB file. Assert the task is claimed once, the implementer is called once, and at no point are there two active implementer attempts. Separately, issue two concurrent attempt INSERTs and assert one gets IntegrityError.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_hold_and_orphans.py",
+        "line": 167,
+        "description": "AC-10.5 requires that all of AC-10.1 to 10.4 hold after a SIGKILL and restart. The only SIGKILL test kills the process during the implementer call, and its docstring says 'AC-10.5 일부'. It does not cover a kill after the marker is written (AC-10.4). Its 'Integration == 1' assertion passes trivially, because nothing had been integrated before the kill. It also does not check that the intent record was committed before the external call (AC-10.1) or that only one active attempt exists after recovery (AC-10.3). Given the AC-10.4 defect above, a kill at that point would actually fail.",
+        "evidence": "test_hold_and_orphans.py:170-171 has the docstring 'AC-10.5 일부'. The kill point is only `Attempt.status == 'running'` (line 182), during the implementer call.",
+        "suggested_test": "Run SIGKILL tests at several points: (a) right after the intent commit, (b) during the agent call, (c) right after the Integration marker commit. For each, assert after restart that dead attempts are failed/orphaned, there is at most one active attempt per task, integration happens only once, and the final state is verified.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 978,
+        "description": "For AC-10.2, orphans are identified by Run.heartbeat_at (_owner_alive), not by the attempt's lease_until. Attempt.lease_until is written (lines 206 and 591) but no code ever reads it. While the run loop is alive it keeps renewing the lease, so the two are effectively the same, but nothing literally identifies 'attempts whose lease has expired'. Attempts whose task is not in IN_FLIGHT under the approved baseline (for example, a superseded baseline) stay intent/running forever after their run dies. Either use lease_until in the orphan query or record the substitution in the baseline or an ADR. I'm not sure whether this counts as an AC violation, so it is marked medium.",
+        "evidence": "A grep for lease_until finds only writes (runner.py:206, 591) and no reads. recover_orphans (runner.py:1011-1015) only looks at in-flight tasks of the approved baseline.",
+        "suggested_test": "Leave an attempt with lease_until in the past and check that a recovery function identifies it and marks it failed (orphaned). Include a case where the task is not in-flight.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 740,
+        "description": "In _integrate, the external integration call (line 741) and the marker commit (line 743) are not atomic. A crash between them means the next run integrates again. This is harmless with MarkerOnlyIntegrator, but once a real Git integration exists, the integration needs to be idempotent (for example, check whether the merge commit is already there) or an intent marker should be written first.",
+        "evidence": "runner.py:740-752",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 950,
+        "description": "Under AC-03.4, if a downstream task is in flight on a live run, invalidate_task does not move it to pending right away. The run loop moves it later, when it re-checks before integrating, retrying, blocking or recording. The requirement status stays out of the numerator during that window and the existing tests cover this deferred handling (test_review_round1_fixes etc.), so it is not treated as a violation. The traceability doc should state that the pending transition is eventually consistent.",
+        "evidence": "runner.py:950 comment: '살아 있는 실행 루프가 진행 중인 후속 작업은 그 루프가 ... 확인한다'",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-01",
+        "file": "src/agentflow/orchestration/projects.py",
+        "line": 46,
+        "description": "Inaccessible paths (permission denied, path too long, unknown home directory) all return PATH_NOT_FOUND, so a missing path cannot be told apart from an inaccessible one. AC-01.2 itself is met (missing, not a Git repo, and missing doc each get their own code; test_api.py:55-79). AC-01.1 and AC-01.3 are also met by test_api.py:43-52 and 82-92 (symlink, subdirectory, '.', '..', trailing slash).",
+        "evidence": "projects.py:43-50",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

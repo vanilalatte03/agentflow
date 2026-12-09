@@ -1,0 +1,88 @@
+{
+  "_meta": {
+    "commit_sha": "296517f83a73559b5690be61d15332baecd17f32",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": false,
+    "tools": "Read,Grep,Glob",
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 21,
+    "duration_ms": 111372,
+    "estimated_list_cost_usd": 1.0656050000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "v2-AF-01-03-06-10",
+    "commit_sha": "296517f83a73559b5690be61d15332baecd17f32",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1005,
+        "description": "AC-10.4 위반: 재시작 복구 경로가 통합 마커를 보지 않는다. 다음 순서에서 문제가 생긴다. _integrate가 Integration 행을 커밋한다(732-753행). 그 뒤 _mark_verified 트랜잭션(770행)이 커밋되기 전에 프로세스가 SIGKILL로 죽으면 작업은 INTEGRATING 상태로 남는다. 다음 run_project에서 recover_orphans(1005-1020행)와 _recover_one(989-1002행)은 Integration 테이블을 확인하지 않고 ORPHAN_RECOVERED로 PENDING에 보낸다. refresh_readiness가 다시 READY로 올리면 구현부터 다시 실행한다. _integrate의 중복 방지는 (task_id, commit_sha) 기준이라서(735-739행, schema.py:237) 새 구현이 만든 스냅샷 SHA가 다르면 다시 통합된다. workspace 모드에서는 스냅샷 커밋 메시지에 run_id가 들어가므로(409행) 새 변경이 있으면 SHA가 거의 항상 달라진다. 결국 '통합 마커가 있는 작업'이 재시작 후 다시 통합된다. PRD 200행은 통합 마커를 대조해 복구하라고 요구하고, PRD 221-222행은 바로 이 결함을 예시로 든다.",
+        "evidence": "recover_orphans/_recover_one에 Integration 조회가 없다. _integrate는 같은 SHA인 경우만 건너뛴다. test_hold_and_orphans.py:167-204의 SIGKILL 시험은 구현 에이전트 호출 도중에만 죽이므로 통합 마커가 생기기 전이다. 그래서 Integration==1 단언은 이 경로를 검증하지 못한다.",
+        "suggested_test": "통합기 호출 직후, 그리고 _mark_verified 커밋 전에 자식 프로세스를 SIGKILL로 죽인다. 재시작 run_project 뒤 integrator 호출 수가 1이고 Integration 행이 1개이며, 작업이 재구현 없이 VERIFIED가 되거나 사람 검토로 가는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/persistence/schema.py",
+        "line": 175,
+        "description": "AC-10.3과 구현이 다르고 요구된 증거도 없다. AC는 '같은 작업에 활성 attempt가 두 개 생길 수 없다(DB 제약, 동시 요청 테스트)'라고 한다. 그런데 부분 고유 인덱스는 (task_id, role) 기준이다. 그래서 같은 작업에 implementer, reviewer_a, reviewer_b가 동시에 활성일 수 있고, 시험도 이를 허용 사례로 단언한다(test_persistence.py:153-159, 이때 implementer a1도 running인 상태). 리뷰 병렬 실행(AC-07) 때문에 역할 단위로 해석했을 수 있다. 다만 그렇다면 기준선 문구를 바꿔야 한다(baseline_version 증가). 또 '동시 요청 테스트'가 없다. tests/ 전체에서 run_project/_claim을 동시에 실행하는 시험을 찾지 못했다. 136행 시험은 순차 삽입이고 스스로 '(부분)'이라고 표시한다.",
+        "evidence": "schema.py:175-181 Index('ux_one_active_attempt_per_task_role','task_id','role', ...); test_persistence.py:153 '다른 역할(리뷰어)은 동시에 활성일 수 있다'",
+        "suggested_test": "두 프로세스(또는 두 세션 스레드)가 같은 READY 작업에 동시에 _claim/run_task를 호출한다. 한쪽만 RUNNING을 얻는지, 작업당 활성 실행이 하나인지 단언한다. 이와 별도로 AC 문구를 역할 단위 해석과 일치시킨다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 978,
+        "description": "AC-10.2의 'lease가 만료된 attempt' 판정이 Attempt.lease_until을 전혀 쓰지 않는다. 고아 판정은 Run.heartbeat_at과 run_lease_sec(기본 120초)로만 한다(_owner_alive 978-986행). lease_until은 기록만 되고(206, 591행) 저장소 어디에서도 읽지 않는다(grep 확인). 그래서 attempt lease(기본 1500초)가 남아 있어도 run heartbeat가 120초 끊기면 작업을 회수한다. 의도한 의미가 같다면 AC 위반은 아니라고 본다. 다만 기록된 lease 필드와 실제 판정 기준이 따로 논다. 이 판단은 확신이 없다.",
+        "evidence": "grep 'lease_until' 결과: runner.py:206, 591(쓰기), schema.py:191(정의)뿐이다.",
+        "suggested_test": "attempt lease_until이 지났지만 run heartbeat는 최근인 경우, 그리고 그 반대 경우에 recover_orphans 결과를 단언한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 463,
+        "description": "소유권 펜싱이 없다. 그래서 살아 있지만 heartbeat가 늦은 실행이 고아로 오판되면 두 실행이 같은 작업을 동시에 진행할 수 있다. heartbeat는 같은 이벤트 루프의 asyncio 작업이다(196-208행). 그런데 run_task 안의 git 호출(prepare, snapshot, export, tree_hash)은 동기 subprocess.run이고 timeout이 120/300초다(repo.py:119, 102). 이 호출이 이벤트 루프를 막으면 기본 run_lease_sec=120을 넘길 수 있다. 그 사이 다른 프로세스의 recover_orphans 또는 invalidate_task가 작업을 PENDING으로 돌리고 새 실행이 다시 선점하면, 옛 실행의 _move/apply_event는 owner_run_id를 확인하지 않는다. 그래서 새 실행 소유의 RUNNING 작업에 SNAPSHOT_CREATED 같은 '합법' 전이를 그대로 적용한다. 회수 시 옛 attempt를 failed로 표시하므로 DB 제약도 실제 외부 에이전트 프로세스 두 개의 동시 실행을 막지 못한다.",
+        "evidence": "runner.py:463-468 _move에 owner_run_id 조건이 없다. _heartbeat는 run.status가 failed가 되어도 계속 돈다(198-208행).",
+        "suggested_test": "실행 A가 선점한 상태에서 heartbeat를 오래된 값으로 만들고 실행 B가 recover 후 선점한다. 그다음 A의 _move가 거절되는지(owner 불일치) 단언한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_hold_and_orphans.py",
+        "line": 167,
+        "description": "AC-10.5는 'SIGKILL 후 재시작 시험에서 위 조건(10.1~10.4)이 모두 성립'해야 한다. 그런데 SIGKILL 시험은 구현 에이전트 호출 중 한 지점만 다루고, 스스로 '일부'라고 표시한다. 통합 마커 기록 후, _mark_verified 전, 리뷰 중 같은 강제 종료 지점이 없다. 그래서 AC-10.4의 재시작 후 미재통합을 증명하지 못한다(첫 번째 발견 참조).",
+        "evidence": "docstring: 'AC-10.5 일부: ... 에이전트 호출 도중 SIGKILL'",
+        "suggested_test": "강제 종료 지점을 (intent 커밋 직후, 리뷰 중, 통합 마커 커밋 직후)로 매개변수화한 SIGKILL 복구 시험.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-03",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 341,
+        "description": "선행 재확인(341행)과 _mark_verified 안의 재확인(772행) 사이에 _integrate(351행)가 있다. 이 틈에서 선행 작업이 무효화되면 후속 작업은 PENDING으로 가서 AC-03.4는 지켜진다. 하지만 무효한 전제 위의 스냅샷은 이미 통합되었고 Integration 마커도 남는다. 통합을 되돌리거나 표시하는 처리가 없다. MarkerOnlyIntegrator에서는 영향이 없고, 실제 통합기가 들어오면 문제가 된다.",
+        "evidence": "runner.py:341-355",
+        "suggested_test": "integrate 호출 안에서 선행 작업을 무효화한 뒤 후속 작업 상태와 Integration 기록 처리를 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
