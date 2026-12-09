@@ -385,8 +385,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (GATE, "            if not review.findings:", "            if False:", "B7 빈 수정 요청 통과"),
     (
         RUNNER,
-        "            if env_error is not None:\n                # 리뷰어가 차단을",
-        "            if False:\n                # 리뷰어가 차단을",
+        "            if env_error is not None or isinstance(gate, str):",
+        "            if isinstance(gate, str):",
         "B8 리뷰어 차단 무시",
     ),
     (
@@ -696,6 +696,34 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            except Exception as exc:  # 감시 기준을",
         "            except ZeroDivisionError as exc:  # 감시 기준을",
         "R7 감시 기준 오류로 죽음",
+    ),
+    # M3 교차 모델 리뷰 8회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round8)
+    (
+        RUNNER,
+        '                supp = Suppressions(file_level=[f"검사 억제를 확인하지 못함: {exc}"])',
+        '                return self._block(run_id, task_id, f"검사 억제 확인 실패: {exc}")',
+        "R8 억제 조회 실패 시 리뷰와 검사 생략",
+    ),
+    (
+        RUNNER,
+        "                if pending:",
+        "                if False:",
+        "R8 환경 차단 시 결함 피드백 유실",
+    ),
+    (
+        RUNNER,
+        "            if len(called) < len(outcomes):",
+        "            if False:",
+        "R8 호출 안 된 리뷰어를 교차 판정에 포함",
+    ),
+    (
+        CHECKS,
+        "        # 실행이 취소되어도 구현 코드를 돌리는 검사 프로세스를 "
+        "감시 없이 남기지 않는다 (8회차 A)\n"
+        "        with contextlib.suppress(ProcessLookupError, PermissionError):\n"
+        "            os.killpg(proc.pid, signal.SIGKILL)",
+        "        pass",
+        "R8 취소된 검사 프로세스 방치",
     ),
 ]
 

@@ -31,7 +31,7 @@ from agentflow.domain.plan import RequirementSpec, TaskSpec
 from agentflow.git.repo import GitError, WorktreeManager, run_git
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner
 from agentflow.persistence.schema import Attempt, Event, Review, Task, Verification
-from agentflow.quality.checks import CheckSpec, python_quality_checks, run_checks
+from agentflow.quality.checks import CheckSpec, python_quality_checks, run_check, run_checks
 from agentflow.quality.suppressions import AddedLine, parse_unified_zero, scan
 from agentflow.testing.sample_repo import make_sample_repo
 from conftest import PASSING_CHECK, PY, implementer_ok, review, seed
@@ -619,3 +619,91 @@ async def test_guard_baseline_failure_blocks_instead_of_crashing(
     assert task.status == "blocked" and task.blocked_reason
     assert "감시 기준 준비 실패" in task.blocked_reason
     assert fake.calls(A) == 0
+
+
+# ------------------------------------------------------------- 8회차 지적
+async def test_cross_model_is_not_claimed_when_a_reviewer_was_never_called(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """8회차 B (AC-07.5): 한쪽 리뷰어가 호출되지 않은 회차는 교차 모델로 기록하지 않는다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    other = Tagged(fake, name="codex_cli")  # 어댑터 이름이 다르면 원래는 교차 모델이다
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    runner = TaskRunner(sf, {IMPL: fake, A: fake, B: other}, config)  # type: ignore[dict-item]
+    calls = {"n": 0}
+
+    def export(_sha: str) -> Path | None:
+        calls["n"] += 1
+        if calls["n"] == 1:  # 먼저 준비하는 리뷰어 한쪽만 실패
+            raise GitError("시험: 복사본 준비 실패")
+        return None
+
+    monkeypatch.setattr(runner, "_export", export)
+    await runner.run_project(seeded.project_id)
+    with sf() as s:
+        ev = s.scalars(select(Event).where(Event.event_type == "reviews_recorded")).one()
+    payload = json.loads(ev.payload_json)
+    assert (payload["cross_model"], payload["cross_model_basis"]) == (False, "reviewer_not_called")
+    assert len(payload["adapters"]) == 1
+
+
+async def test_review_feedback_is_kept_when_the_round_ends_in_an_environment_block(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """8회차 B (AC-09.1): 리뷰 결함과 도구 누락이 겹쳐 차단되어도 결함은 저장되어, 사람이
+    차단을 풀고 다시 실행할 때 구현 에이전트가 받는다."""
+    seeded = seed(sf)
+    finding = {"severity": "high", "description": "차단 뒤에도 전달될 결함 GAMMA-3310"}
+    fake = FakeAdapter(
+        {IMPL: [implementer_ok()], A: [review("changes_requested", [finding])], B: [review()]}
+    )
+    ghost = CheckSpec("ghost", [PY, "-m", "agentflow_no_such_tool_xyz"], 30)
+    config = RunnerConfig(checks=[ghost], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"
+    assert task.last_feedback_json and "GAMMA-3310" in task.last_feedback_json
+
+
+async def test_suppression_scan_failure_still_runs_reviews_and_checks(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """8회차 B (AC-09.2): 억제 목록을 못 구해도 두 리뷰와 검사 전체를 실행하고, 억제 검사는
+    실패로 남는다 (모르면 통과시키지 않는다)."""
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake}, max_fix_retries=0)
+
+    def broken(*_args: Any) -> Any:
+        raise GitError("시험: git diff 실패")
+
+    monkeypatch.setattr(runner, "_scan_suppressions", broken)
+    await runner.run_project(pid)
+    assert only_task(sf).status != "verified"
+    assert fake.calls(A) >= 1 and fake.calls(B) >= 1
+    with sf() as s:
+        rows = {v.check_type: v.status for v in s.scalars(select(Verification))}
+    assert rows["check:pytest"] == "passed"
+    assert rows["check:suppressions"] == "failed"
+
+
+async def test_cancelled_check_kills_its_process_group(tmp_path: Path) -> None:
+    """8회차 A: 실행이 취소되어도 구현 코드를 돌리던 검사 프로세스를 남기지 않는다."""
+    pid_file = tmp_path / "pid"
+    script = (
+        "import os, sys, time; "
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    )
+    task = asyncio.create_task(run_check(CheckSpec("slow", [PY, "-c", script], 120), tmp_path))
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    pid = int(pid_file.read_text())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.2)
+    stat = Path(f"/proc/{pid}/stat")
+    # 컨테이너의 PID 1이 거두지 않으면 좀비(Z)로 남을 수 있다. 실행 중(R, S)이면 안 된다
+    assert not stat.exists() or stat.read_text().split()[2] == "Z"

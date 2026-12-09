@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "commit_sha": "fec73c3774ab6ef42189e1f89b06033b67e2613d",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 19,
+    "duration_ms": 175314,
+    "estimated_list_cost_usd": 1.2349058,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "fec73c3774ab6ef42189e1f89b06033b67e2613d",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 105,
+        "description": "pytest 통과 판정이 종료 코드 0에만 의존한다. conftest.py와 설정 파일은 ALWAYS_FORBIDDEN으로 막혔지만, 구현 에이전트가 허용 경로 안의 테스트 모듈에 `import os; os._exit(0)`를 넣으면 수집 중 프로세스가 즉시 0으로 끝나 나머지 테스트가 실행되지 않고도 check:pytest가 passed가 된다. 억제 스캐너(suppressions.py)도 이 패턴을 보지 않는다. 리뷰어가 잡을 수는 있으나 자동 게이트 자체는 우회된다. AC-08.1~08.3 문구 위반은 아니라고 판단한다.",
+        "evidence": "checks.py:105 `passed = (not timed_out) and code == 0 and ...`; suppressions.py FILE_LEVEL/LINE_LEVEL에 os._exit 등 조기 종료 패턴 없음; repo.py:40-47 금지 경로는 설정 파일만 다룬다.",
+        "suggested_test": "허용 경로의 tests/test_x.py 맨 위에 `import os; os._exit(0)`과 실패하는 테스트를 넣은 fixture로 TaskRunner를 돌려 check:pytest가 failed가 되는지 확인 (예: pytest 출력에 요약 줄 또는 --junitxml 결과가 있어야 통과로 보는 방식).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 88,
+        "description": "run_check는 TimeoutError에서만 프로세스 그룹을 죽인다. 실행 루프가 취소(CancelledError)되면 start_new_session으로 띄운 pytest(구현 코드 실행)가 감시 없이 계속 돌고, _validate의 finally는 그 cwd를 rmtree한다. 취소 뒤에는 guard 확인도 없다. 어댑터(claude_code.py:140, codex.py:158)는 CancelledError에서도 killpg하는 것과 일관되지 않는다.",
+        "evidence": "checks.py:88-97 `except TimeoutError:` 만 처리; runner.py:1150-1152 finally에서 rmtree.",
+        "suggested_test": "오래 자는 검사 명령을 run_check로 띄운 뒤 태스크를 cancel하고 프로세스 그룹이 남지 않는지 확인.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 888,
+        "description": "리뷰어 2회차 직전의 guard()는 이벤트 루프에서 동기로 실행된다 (공유 .git rglob 지문, git status, 구현 worktree 전체 해시). 그동안 다른 리뷰어의 파이프 읽기와 heartbeat가 멈춘다. 또 integrity 확인과 user_repo_state의 git status 호출 사이에, 아직 실행 중인 상대 리뷰어가 .git을 바꿀 수 있는 짧은 틈이 있다 (리뷰어는 읽기 전용 도구/샌드박스라 실제 위험은 낮다).",
+        "evidence": "runner.py:888 `if round_no == 2 and (reason := guard()) is not None:` (to_thread 아님); runner.py:493-501.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 291,
+        "description": "integrity_fingerprint가 objects/를 건너뛰기 전에 sorted(rglob('*'))로 전체 경로를 목록화한다. 객체가 많은 저장소에서 느리고, 동시 git gc로 디렉터리가 사라지면 rglob 자체의 예외가 _integrity_changed에서 변조로 취급되어 거짓 보안 보류가 날 수 있다 (fail-closed라 안전 쪽).",
+        "evidence": "repo.py:290-301; runner.py:479-485.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

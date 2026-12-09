@@ -1,0 +1,75 @@
+{
+  "_meta": {
+    "commit_sha": "fec73c3774ab6ef42189e1f89b06033b67e2613d",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 595582,
+      "cached_input_tokens": 525952,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3137,
+      "reasoning_output_tokens": 640
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 78837,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "fec73c3774ab6ef42189e1f89b06033b67e2613d",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 894,
+        "description": "AC-07.2 위반. 구현 에이전트가 이전 리뷰 결과를 허용 경로의 소스 파일에 그대로 남기면 다음 회차의 A/B 작업 공간 복사본에 그 결과가 포함된다.",
+        "evidence": "runner.py:1279에서 리뷰 결함을 구현 프롬프트에 전달하고, runner.py:370–391과 git/repo.py:403–422에서 수정 커밋의 파일을 그대로 두 리뷰에 제공한다. tests/integration/test_m3_d9_fixes.py:588–603은 구현자가 피드백과 무관한 고정 주석을 추가하는 경우만 검사한다.",
+        "suggested_test": "A의 결함 설명에 고유 표식을 넣고, 수정 구현자가 그 설명을 허용된 소스 파일의 주석에 그대로 복사하도록 한다. 다음 B 호출에 전달되는 복사본에 그 설명이 들어가지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1013,
+        "description": "AC-07.5 위반. 한쪽 리뷰어가 호출조차 되지 않은 회차에도 어댑터 이름이 다르면 교차 모델 리뷰가 수행됐다고 기록한다.",
+        "evidence": "runner.py:897–907은 복사본 준비 실패를 어댑터 이름이 담긴 합성 결과로 만든다. runner.py:961–964는 이를 실제 호출이 없는 결과로 처리하지만, runner.py:1010–1030은 같은 결과를 교차 모델 판정에 포함한다. 실제 리뷰 실행 기록 자체는 docs/evidence/m3/real-run-20261209T162440Z/summary.json:244–248에서 확인했다.",
+        "suggested_test": "서로 다른 어댑터를 구성하고 B의 복사본 준비만 실패시킨다. B의 호출 횟수가 0이고 해당 회차의 cross_model이 true로 기록되지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 434,
+        "description": "AC-09.1 위반. 유효한 리뷰가 결함을 보고한 회차에서 필수 검사 도구도 누락되면, 사람이 차단을 해제한 뒤에도 그 회차의 결함이 구현 에이전트에게 전달되지 않는다.",
+        "evidence": "runner.py:1156–1157에서 도구 누락을 문자열로 반환한다. runner.py:434–435에서 즉시 차단하므로 runner.py:438–440의 구조화 피드백 저장을 건너뛴다. orchestration/planning.py:191–202에서 차단을 해제한 뒤 runner.py:313은 마지막으로 저장된 피드백을 읽으므로 해당 결함이 누락된다.",
+        "suggested_test": "A가 구조화된 결함을 반환하고 필수 도구 하나가 누락된 상태에서 차단시킨다. 도구를 복구하고 차단을 해제한 뒤 다음 구현 요청의 review_feedback에 해당 결함의 필드가 유지되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 376,
+        "description": "AC-09.2 위반. 수정 커밋을 만든 뒤 검사 억제 목록을 구하는 Git 명령이 실패하면 보안 보류 없이 두 리뷰와 자동 검증 전체를 건너뛴다.",
+        "evidence": "runner.py:370–377은 SHA를 기록한 뒤 억제 목록 조회의 GitError를 일반 차단으로 처리한다. 이 반환은 runner.py:390의 A/B 실행과 runner.py:420의 자동 검증에 앞선다. git/repo.py:108–116과 211–218에 따르면 명령 타임아웃이나 비정상 종료도 이 경로를 탄다.",
+        "suggested_test": "첫 회차의 결함으로 수정을 유도한 다음, 수정 SHA에서 억제 목록 조회만 GitError로 실패시킨다. 변조 없는 상태에서 두 리뷰와 구성된 모든 자동 검증의 실행 기록이 해당 SHA에 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}

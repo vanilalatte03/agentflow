@@ -95,6 +95,11 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=10)
         except TimeoutError:
             out = b"[timeout: output not collected]"
+    except asyncio.CancelledError:
+        # 실행이 취소되어도 구현 코드를 돌리는 검사 프로세스를 감시 없이 남기지 않는다 (8회차 A)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        raise
     duration = int((time.monotonic() - started) * 1000)
     text = _tail(out)
     log_path: str | None = None

@@ -374,7 +374,9 @@ class TaskRunner:
             try:
                 supp = self._scan_suppressions(wt, sha)
             except GitError as exc:
-                return self._block(run_id, task_id, f"검사 억제 확인 실패: {exc}")
+                # 억제 여부를 모르면 통과시킬 수 없다. 하지만 리뷰와 검사 전체는 그대로 실행해
+                # 이 수정본의 증거를 남긴다 (AC-09.2, 8회차 B). 억제 검사는 실패로 기록된다.
+                supp = Suppressions(file_level=[f"검사 억제를 확인하지 못함: {exc}"])
             # 리뷰는 리뷰어마다 따로 푼 복사본에서, 검사는 또 다른 새 복사본에서 한다.
             # 리뷰어도 외부 프로세스이므로 공유 .git과 사용자 저장소를 리뷰 전후로 본다.
             # 스냅샷 커밋이 refs를 바꿨으므로 기준 지문은 여기서 새로 잡는다 (M3 교차 리뷰 A1).
@@ -428,13 +430,17 @@ class TaskRunner:
             if reason is not None:
                 self._invalidate_reviews(ctx.task_id, sha, reason, review_attempts)
                 return self._block(run_id, task_id, reason, hold=True)
-            if env_error is not None:
-                # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
-                return self._block(run_id, task_id, env_error)
-            if isinstance(gate, str):  # 검사 환경 오류 (도구 없음, 복사본 준비 실패)
-                return self._block(run_id, task_id, gate)
             gate_findings = gate if isinstance(gate, list) else []
             gate_findings += self._record_suppressions(ctx, sha, is_fake, supp)
+            if env_error is not None or isinstance(gate, str):
+                # 환경 문제로 멈추더라도 이 회차의 결함은 저장한다. 사람이 차단을 풀고 다시
+                # 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 8회차 B)
+                pending = [*decision.feedback, *gate_findings]
+                if pending:
+                    self._save_feedback(task_id, pending)
+                # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
+                reason = env_error if env_error is not None else str(gate)
+                return self._block(run_id, task_id, reason)
             if not decision.passed:
                 feedback = [*decision.feedback, *gate_findings]
                 self._save_feedback(task_id, feedback)
@@ -885,7 +891,7 @@ class TaskRunner:
             attempt_id = 0
             tampered: str | None = None
             for round_no in (1, 2):
-                if round_no == 2 and (reason := guard()) is not None:
+                if round_no == 2 and (reason := await asyncio.to_thread(guard)) is not None:
                     # 다시 내보내기 전에(git 호출 전에) 공유 .git과 사용자 저장소를 본다 (A1)
                     raise WorkspaceTamperedError(reason)
                 # git과 전체 해시는 동기 작업이라 스레드에서 돌린다. 다른 리뷰어의 파이프
@@ -1007,10 +1013,14 @@ class TaskRunner:
             # AC-07.5: 교차 모델 여부를 기록한다. 어댑터(공급자)가 다르거나, 같은 어댑터라도
             # 두 모델 ID가 모두 확인되고 서로 다르면 교차 모델이다 (M3 교차 리뷰 B3).
             # Codex처럼 모델 이름을 내지 않으면 모델로는 판정하지 않는다.
-            adapters = {r.value: res.adapter for r, res, _aid, _t in outcomes}
-            models = {r.value: res.model for r, res, _aid, _t in outcomes}
+            # 실제로 호출되지 않은 리뷰어(복사본 준비 실패)는 교차 모델 판정에 넣지 않는다 (8회차 B)
+            called = [(r, res) for r, res, aid, _t in outcomes if aid != 0]
+            adapters = {r.value: res.adapter for r, res in called}
+            models = {r.value: res.model for r, res in called}
             known = [m for m in models.values() if m and m != "unknown"]
-            if len(set(adapters.values())) > 1:
+            if len(called) < len(outcomes):
+                cross, basis = False, "reviewer_not_called"
+            elif len(set(adapters.values())) > 1:
                 cross, basis = True, "adapter"
             elif len(known) == len(models) and len(set(known)) > 1:
                 cross, basis = True, "model"
