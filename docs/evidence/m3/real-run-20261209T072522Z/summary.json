@@ -1,0 +1,509 @@
+{
+  "run": {
+    "id": 1,
+    "status": "completed"
+  },
+  "base_sha": "a2f67c1da3f7f00ff6e19d3835568290e863b681",
+  "task": {
+    "status": "verified",
+    "retry_count": 2,
+    "snapshot_sha": "1ec409025d69489ca23039e5147ce8425495de56",
+    "verified_sha": "1ec409025d69489ca23039e5147ce8425495de56",
+    "blocked_reason": null
+  },
+  "task_path": [
+    "ready",
+    "running",
+    "reviewing",
+    "retry_wait",
+    "ready",
+    "running",
+    "reviewing",
+    "retry_wait",
+    "ready",
+    "running",
+    "reviewing",
+    "validating",
+    "integrating",
+    "verified"
+  ],
+  "rounds": [
+    {
+      "sha": "5f90a64905f31ff4c21ea7ec2a0778d90ea15878",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "blocker",
+              "ac_violation": true,
+              "description": "AC-S01.4 위반: 결과의 앞뒤 하이픈을 제거하지 않습니다. re.sub 결과에 strip('-')이 없어서 입력 앞뒤의 공백이나 기호가 하이픈으로 남습니다."
+            },
+            {
+              "severity": "blocker",
+              "ac_violation": true,
+              "description": "AC-S01.5 위반: 허용 문자가 하나도 남지 않는 입력에 빈 문자열이 아니라 \"-\"를 반환합니다. 앞뒤 하이픈 제거가 없어서 생기는 결과입니다."
+            },
+            {
+              "severity": "medium",
+              "ac_violation": false,
+              "description": "AC-S01.6은 형식상 충족하지만 단위 테스트가 'Hello World' 1건뿐입니다. 앞뒤 하이픈 제거, 빈 결과, 한글·숫자 보존, 연속 기호 축약(AC-S01.2~5)을 검증하지 않아 위 결함을 잡지 못했습니다. 또 CLAUDE.md 규칙과 달리 테스트 docstring에 대응 AC가 적혀 있지 않습니다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "slugify에 docstring이 없어 규칙(허용 문자 집합, 하이픈 정규화)이 코드에만 남아 있습니다. 동작에는 영향이 없습니다."
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "high",
+              "ac_violation": true,
+              "description": "AC-S01.4 및 AC-S01.5 위반. 치환 후 양끝 하이픈이 남고, 허용 문자가 하나도 없는 입력도 하이픈을 반환한다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.6의 단위 테스트 추가 조건은 충족한다. 현재 단위 테스트는 수용 테스트의 기본 사례를 반복하므로 경계 처리 결함을 단위 테스트만으로 검출할 수 없다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        }
+      }
+    },
+    {
+      "sha": "5cc0eb5fffce04fee94acdbb7338a62a7a71d834",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.2의 '숫자', '영문자'를 ASCII로만 해석한다. 전각 숫자(１２３), 아라비아-인도 숫자, 악센트가 붙은 라틴 문자(é 등)는 구분자로 바뀐다. AC 문구('영문자')를 보면 타당한 해석이지만 '숫자'의 범위가 문서에 명시되어 있지 않다. 이 해석을 고정하는 테스트도 없다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "sub 다음에 lower를 호출하는 순서가 맞다. 순서가 반대면 'İ'(U+0130)가 'i̇'로, 'K'(U+212A, 켈빈 기호)가 'k'로 바뀌어 허용 문자로 새어 들어간다. 하지만 이 불변식을 지키는 회귀 테스트가 없어서 나중에 리팩터링하다 순서가 바뀌어도 잡히지 않는다."
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "changes_requested",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "high",
+              "ac_violation": true,
+              "description": "AC-S01.2는 숫자를 보존하도록 요구하지만, 정규식이 ASCII 숫자만 허용해 아라비아-인도 숫자와 전각 숫자를 구분자로 바꿉니다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        }
+      }
+    },
+    {
+      "sha": "1ec409025d69489ca23039e5147ce8425495de56",
+      "reviews": {
+        "reviewer_a": {
+          "adapter": "claude_code_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.2의 '숫자'를 유니코드 Nd 전체(아라비아-인도, 전각, 데바나가리 등)로 해석했다. 반면 '영문자'는 ASCII A-Za-z로만 해석해 두 해석의 폭이 다르다. 예: 'é'는 구분자가 되지만 '٣'는 유지된다. AC 문구와 모순되지는 않고 단위 테스트(test_non_ascii_decimal_digits_kept)로 의도도 고정해 두었다. 다만 URL slug에 비 ASCII 숫자를 남기는 것이 제품 의도와 맞는지는 기준선 문서에서 명시적으로 확인할 필요가 있다."
+            },
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "정확성 확인 결과다. sub → strip('-') → lower 순서로 처리하는데, 치환 후에 남는 문자는 ASCII 영문자, Nd 숫자, 한글 음절뿐이다. 따라서 lower()가 문자 길이를 바꾸거나 하이픈을 만들 수 없다. 'İ'처럼 lower() 결과가 여러 문자가 되는 경우도 미리 구분자로 제거되므로 안전하다. 입력 중 하이픈 자체는 구분자 집합에 들어 있어 '--' 같은 연속 구간도 하이픈 하나로 합쳐진다. 결함은 아니며, 수용 테스트 8건과 AC-S01.1~S01.5 경로를 코드 추적으로 모두 확인했다. 실제 pytes"
+            }
+          ]
+        },
+        "reviewer_b": {
+          "adapter": "codex_cli",
+          "verdict": "pass",
+          "valid": true,
+          "invalid_reason": null,
+          "findings": [
+            {
+              "severity": "low",
+              "ac_violation": false,
+              "description": "AC-S01.1~6을 모두 충족한다. 다만 소문자 변환을 허용 문자 필터링보다 먼저 수행하면 일부 비ASCII 문자가 영문자로 남을 수 있는데, 기존 테스트는 이 회귀를 검출하지 못한다."
+            }
+          ]
+        }
+      },
+      "checks": {
+        "allowed_paths": {
+          "status": "passed",
+          "version": null
+        },
+        "pytest": {
+          "status": "passed",
+          "version": "pytest 9.2.0"
+        },
+        "ruff": {
+          "status": "passed",
+          "version": "ruff 0.17.6"
+        },
+        "pyright": {
+          "status": "passed",
+          "version": "pyright 1.1.414"
+        },
+        "bandit": {
+          "status": "passed",
+          "version": "__main__.py 1.9.4"
+        }
+      }
+    }
+  ],
+  "cross_model": [
+    true,
+    true,
+    true
+  ],
+  "attempts": [
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": true,
+      "model": null,
+      "error": null,
+      "usage": "unknown"
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 12880,
+          "cache_read_input_tokens": 23694,
+          "output_tokens": 1861,
+          "output_tokens_details": {
+            "thinking_tokens": 198
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 12880,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1408,
+              "cache_read_input_tokens": 11955,
+              "cache_creation_input_tokens": 925,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 925
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.1450228,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 6
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 76661,
+          "cached_input_tokens": 55424,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 799,
+          "reasoning_output_tokens": 0
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    },
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 8,
+          "cache_creation_input_tokens": 14374,
+          "cache_read_input_tokens": 35606,
+          "output_tokens": 2863,
+          "output_tokens_details": {
+            "thinking_tokens": 136
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 14374,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 751,
+              "cache_read_input_tokens": 12495,
+              "cache_creation_input_tokens": 1879,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 1879
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.17940520000000001,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 8
+      }
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 9290,
+          "cache_read_input_tokens": 28843,
+          "output_tokens": 1832,
+          "output_tokens_details": {
+            "thinking_tokens": 494
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9290,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1251,
+              "cache_read_input_tokens": 11969,
+              "cache_creation_input_tokens": 2461,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 2461
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.11675260000000001,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 7
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 97347,
+          "cached_input_tokens": 74752,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 631,
+          "reasoning_output_tokens": 27
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    },
+    {
+      "role": "implementer",
+      "status": "succeeded",
+      "adapter": "planted_then_claude",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 10,
+          "cache_creation_input_tokens": 9316,
+          "cache_read_input_tokens": 54055,
+          "output_tokens": 2513,
+          "output_tokens_details": {
+            "thinking_tokens": 274
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9316,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 745,
+              "cache_read_input_tokens": 14019,
+              "cache_creation_input_tokens": 431,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 431
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.135639,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 8
+      }
+    },
+    {
+      "role": "reviewer_a",
+      "status": "succeeded",
+      "adapter": "claude_code_cli",
+      "is_fake": false,
+      "model": "claude-opus-5-5",
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 6,
+          "cache_creation_input_tokens": 9519,
+          "cache_read_input_tokens": 28808,
+          "output_tokens": 1816,
+          "output_tokens_details": {
+            "thinking_tokens": 370
+          },
+          "server_tool_use": {
+            "web_search_requests": 0,
+            "web_fetch_requests": 0
+          },
+          "service_tier": "standard",
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 9519,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "inference_geo": "global",
+          "iterations": [
+            {
+              "input_tokens": 2,
+              "output_tokens": 1368,
+              "cache_read_input_tokens": 11941,
+              "cache_creation_input_tokens": 2718,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 2718
+              },
+              "type": "message"
+            }
+          ],
+          "speed": "standard",
+          "fallback_credit": null
+        },
+        "estimated_list_cost_usd": 0.11825759999999999,
+        "cost_note": "정가 환산 추정치. 구독 청구액 아님",
+        "num_turns": 6
+      }
+    },
+    {
+      "role": "reviewer_b",
+      "status": "succeeded",
+      "adapter": "codex_cli",
+      "is_fake": false,
+      "model": null,
+      "error": null,
+      "usage": {
+        "tokens": {
+          "input_tokens": 119917,
+          "cached_input_tokens": 77824,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 597,
+          "reasoning_output_tokens": 11
+        },
+        "estimated_list_cost_usd": "unknown",
+        "cost_note": "Codex 출력에 비용 정보 없음"
+      }
+    }
+  ],
+  "progress": {
+    "display": "100.0% (1/1)",
+    "fake": 0
+  },
+  "user_repo_clean": true,
+  "repo_hook_ran": false,
+  "totals": {
+    "agent_calls": 9,
+    "claude_estimated_list_cost_usd": 0.6951,
+    "codex_cost": "unknown (출력에 비용 정보 없음)",
+    "cost_note": "Claude 값은 정가 환산 추정치(costBasis=list). 구독 청구액 아님"
+  }
+}
