@@ -573,8 +573,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         REPO,
-        "        if leaked := config_in_ancestors(",
-        "        if False and config_in_ancestors(",
+        '        if leaked := config_in_ancestors(self.export_root / "x"):',
+        "        if False:",
         "R5 복사본 상위 설정 허용",
     ),
     (
@@ -735,8 +735,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if not r.passed and not r.tool_missing and r.exit_code is not None",
-        "            if False",
+        "            if not r.passed\n            and r.exit_code is not None",
+        "            if False\n            and r.exit_code is not None",
         "R9 환경 오류 시 검사 결함 유실",
     ),
     (
@@ -750,6 +750,54 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "if resolved.is_relative_to(area) or absolute.is_relative_to(area):",
         "if resolved.is_relative_to(area):",
         "R9 가상환경 링크 인터프리터 허용",
+    ),
+    (
+        REPO,
+        "IndexError, RuntimeError) as exc:",
+        "IndexError) as exc:",
+        "R10 순환 링크 예외 미처리",
+    ),
+    (
+        RUNNER,
+        "        if bad_names:",
+        "        if False:",
+        "R10 검사 이름 형식 미확인",
+    ),
+    (
+        CHECKS,
+        r'CHECK_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")',
+        r'CHECK_NAME_RE = re.compile(r"[A-Za-z0-9./][A-Za-z0-9./_-]{0,63}")',
+        "R10 경로 문자 이름 허용",
+    ),
+    (
+        CHECKS,
+        "    if CHECK_NAME_RE.fullmatch(name) is None:\n        return None",
+        "    if False:\n        return None",
+        "R10 로그 쓰기 이름 미확인",
+    ),
+    (
+        RUNNER,
+        "(r.version_missing and (r.timed_out or r.exit_code != 0))",
+        "False",
+        "R10 버전 조회 실패 시 검사 결함 유실",
+    ),
+    (
+        RUNNER,
+        "(r.version_missing and (r.timed_out or r.exit_code != 0))",
+        "r.version_missing",
+        "R10 통과한 검사를 결함으로 전달",
+    ),
+    (
+        REPO,
+        '        if leaked := config_in_ancestors(dest / "x"):',
+        "        if False:",
+        "R10 복사본 상위 설정 재확인 생략",
+    ),
+    (
+        RUNNER,
+        "evidence=redact(r.output_tail[-2000:]),",
+        "evidence=r.output_tail[-2000:],",
+        "R10 검사 출력 비밀값 미마스킹",
     ),
 ]
 

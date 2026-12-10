@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
-from test_m3_cross_review_fixes import ACCEPTANCE, Tagged, only_task, ws_runner
+from test_m3_cross_review_fixes import ACCEPTANCE, Tagged, checks_by_sha, only_task, ws_runner
 from test_worktree import GOOD_IMPL, writes
 
 from agentflow.agents.codex import CodexAdapter
@@ -31,7 +31,12 @@ from agentflow.domain.plan import RequirementSpec, TaskSpec
 from agentflow.git.repo import GitError, WorktreeManager, run_git
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner
 from agentflow.persistence.schema import Attempt, Event, Review, Task, Verification
-from agentflow.quality.checks import CheckSpec, python_quality_checks, run_check, run_checks
+from agentflow.quality.checks import (
+    CheckSpec,
+    python_quality_checks,
+    run_check,
+    run_checks,
+)
 from agentflow.quality.suppressions import AddedLine, parse_unified_zero, scan
 from agentflow.testing.sample_repo import make_sample_repo
 from conftest import PASSING_CHECK, PY, implementer_ok, review, seed
@@ -565,8 +570,8 @@ class _LogText:
 async def test_reviewer_copies_in_fix_round_hold_nothing_from_earlier_reviews(
     sf: sessionmaker[Session], tmp_path: Path
 ) -> None:
-    """7회차 B (AC-07.2): 수정 회차에서 두 리뷰어의 작업 공간 복사본은 같고, 이전 리뷰의 결과가
-    어느 파일에도 들어 있지 않다."""
+    """7회차 B, 10회차 B (AC-07.2 v4): 첫 회차와 수정 회차 모두 두 리뷰어의 작업 공간 복사본이
+    파일 목록, 내용, 권한까지 같고, 이전 리뷰의 결과가 어느 파일에도 들어 있지 않다."""
     find_a = {"severity": "high", "description": "작업공간표식 ALPHA-5531"}
     find_b = {"severity": "high", "description": "작업공간표식 BRAVO-6642"}
     contents: dict[tuple[int, AgentRole], dict[str, str]] = {}
@@ -577,10 +582,13 @@ async def test_reviewer_copies_in_fix_round_hold_nothing_from_earlier_reviews(
             assert req.workdir
             root = Path(req.workdir)
             counter[role] += 1
+            # 파일 목록, 내용, 권한을 함께 본다. 디렉터리도 권한을 비교한다 (10회차 B, AC-07.2 v4)
             contents[(counter[role], role)] = {
-                str(q.relative_to(root)): q.read_text(errors="replace")
+                str(q.relative_to(root)): (
+                    f"{oct(q.lstat().st_mode)}|"
+                    + (q.read_text(errors="replace") if q.is_file() and not q.is_symlink() else "")
+                )
                 for q in root.rglob("*")
-                if q.is_file()
             }
 
         return hook
@@ -597,8 +605,10 @@ async def test_reviewer_copies_in_fix_round_hold_nothing_from_earlier_reviews(
     })  # fmt: skip
     await runner.run_project(pid)
     assert only_task(sf).status == "verified"
+    assert contents[(1, A)] == contents[(1, B)]  # 첫 회차도 같은 입력이다
     second_a, second_b = contents[(2, A)], contents[(2, B)]
     assert second_a == second_b
+    assert any("수정" in v for v in second_a.values())  # 2회차 수정본이 양쪽에 들어 있다
     blob = "\n".join(second_a.values())
     assert "ALPHA-5531" not in blob and "BRAVO-6642" not in blob
 
@@ -768,3 +778,148 @@ def test_allow_unisolated_is_recorded_in_run_config(tmp_path: Path) -> None:
     config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path,
                           allow_unisolated=True)  # fmt: skip
     assert config.snapshot()["allow_unisolated"] is True
+
+
+# ------------------------------------------------------------- 10회차 지적
+def _nothing(_req: AgentRequest) -> None:
+    return None
+
+
+def _cyclic_links(req: AgentRequest) -> None:
+    assert req.workdir
+    d = Path(req.workdir) / "textkit" / "loop"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "a").symlink_to("b")
+    (d / "b").symlink_to("a")
+    (d / "c").symlink_to("a")
+
+
+def test_cyclic_symlinks_fail_the_export_as_git_error(tmp_path: Path) -> None:
+    """10회차 B: 순환 링크(a -> b, b -> a, c -> a)는 RuntimeError가 아니라 복사본 준비 실패
+    (GitError)로 끝난다. 실행기는 GitError만 역할별, 검사별 실패로 바꿔 기록한다."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    (repo / "f.txt").write_text("x\n")
+    for name, to in (("a", "b"), ("b", "a"), ("c", "a")):
+        (repo / name).symlink_to(to)
+    run_git(["init", "-q", "-b", "main"], repo)
+    run_git(["add", "-A"], repo)
+    run_git(["-c", "user.name=o", "-c", "user.email=o@x", "commit", "-q", "-m", "l"], repo)
+    sha = run_git(["rev-parse", "HEAD"], repo).strip()
+    with pytest.raises(GitError, match="내보내기 실패"):
+        WorktreeManager(repo, tmp_path / "wt").export(sha)
+
+
+async def test_cyclic_symlinks_in_fix_round_block_after_every_check_is_recorded(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """10회차 B (AC-09.2): 정상 수정본이 수정 요청을 받은 뒤 순환 링크가 든 수정본이 오면,
+    리뷰는 복사본 준비 실패로 기록되고, 설정된 검사는 모두 실패 행으로 남은 뒤 사유와 함께
+    차단된다. 실행이 예외로 끝나지 않는다."""
+    finding = {"severity": "high", "description": "고칠 것"}
+    second = {**GOOD_IMPL, "textkit/slug.py": GOOD_IMPL["textkit/slug.py"] + "# 수정\n"}
+    fake = FakeAdapter({
+        IMPL: [writes(GOOD_IMPL), writes(second)],
+        A: [review("changes_requested", [finding]), review()],
+        B: [review(), review()],
+    })  # fmt: skip
+    lint = CheckSpec("lint", [PY, "-c", "pass"], 30)
+    runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: Tagged(fake, before=[_nothing, _cyclic_links]),
+                                              A: fake, B: fake},
+                               checks=[lint, ACCEPTANCE])  # fmt: skip
+    await runner.run_project(pid)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason
+    assert "복사본" in task.blocked_reason
+    by_sha = checks_by_sha(sf)
+    assert len(by_sha) == 2  # 첫 수정본(통과)과 순환 링크 수정본
+    assert {"check:lint": "failed", "check:pytest": "failed"} in by_sha.values()
+    assert {"check:lint": "passed", "check:pytest": "passed"} in by_sha.values()
+
+
+def test_check_names_that_collide_as_log_paths_are_refused(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """10회차 B (AC-08.1): `./ruff`처럼 다른 검사와 같은 로그 파일이 되는 이름은 설정에서
+    거절한다. 대소문자만 다른 이름(대소문자 구분 없는 파일 시스템)도 거절한다."""
+    fake = FakeAdapter({})
+    for bad in ("./ruff", "Ruff", "../x", "a/b", ""):
+        config = RunnerConfig(
+            checks=[PASSING_CHECK, CheckSpec(bad, [PY, "-c", "pass"], 30)],
+            workdir=tmp_path, evidence_dir=tmp_path / "e",
+        )  # fmt: skip
+        with pytest.raises(ValueError, match="검사 이름 형식"):
+            TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+async def test_check_with_unsafe_name_never_passes(tmp_path: Path) -> None:
+    """10회차 B (AC-08.1): 실행기 밖에서 불러도 형식 밖의 이름은 로그를 쓰지 않고 통과가 아니다."""
+    result = await run_check(CheckSpec("./x", [PY, "-c", "pass"], 30), tmp_path, tmp_path / "l")
+    assert not result.passed and result.log_path is None
+    assert not (tmp_path / "x.log").exists() and not (tmp_path / "l").exists()
+
+
+async def test_check_failure_is_kept_when_its_version_lookup_also_fails(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """10회차 B (AC-09.1): 검사가 결함을 보고하며 실패하고 버전 조회도 실패하면, 환경 오류로
+    차단하되 그 검사의 결함은 저장되어 차단을 푼 뒤 구현 에이전트가 받는다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    e2e = CheckSpec("e2e", [PY, "-c", "print('ECHO-8812'); raise SystemExit(1)"], 30,
+                    version_argv=[PY, "-c", "raise SystemExit(3)"])  # fmt: skip
+    config = RunnerConfig(checks=[e2e], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"
+    assert task.last_feedback_json and "검사 실패: e2e" in task.last_feedback_json
+    assert "ECHO-8812" in task.last_feedback_json
+
+
+async def test_passing_check_without_version_is_not_reported_as_a_code_finding(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """10회차 B: 반대로 검사 자체는 통과했고 버전만 확인하지 못했으면 환경 오류일 뿐이다.
+    구현 에이전트에게 코드 결함으로 보내지 않는다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    e2e = CheckSpec("e2e", [PY, "-c", "pass"], 30, version_argv=[PY, "-c", "raise SystemExit(3)"])
+    config = RunnerConfig(checks=[e2e], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"
+    assert not task.last_feedback_json or "검사 실패: e2e" not in task.last_feedback_json
+
+
+def test_config_planted_above_the_copies_later_stops_the_next_export(tmp_path: Path) -> None:
+    """10회차 A: 생성 뒤 복사본의 부모에 검사 도구 설정이 생기면(앞 검사가 실행한 코드),
+    다음 내보내기를 거절한다. 생성 때 한 번만 보면 수정 회차의 게이트가 그 설정을 읽는다."""
+    repo = make_sample_repo(tmp_path / "textkit", install_hook=False)
+    sha = run_git(["rev-parse", "HEAD"], repo).strip()
+    manager = WorktreeManager(repo, tmp_path / "wt", export_root=tmp_path / "exports")
+    manager.export(sha)
+    (tmp_path / "exports" / "ruff.toml").write_text("exclude = ['*']\n")
+    with pytest.raises(GitError, match="상위에 검사 도구 설정"):
+        manager.export(sha)
+
+
+async def test_check_output_secrets_are_masked_in_saved_feedback(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """10회차 A (CLAUDE.md 6): 검사 출력의 비밀값은 DB의 피드백과 구현 에이전트 입력에서
+    가려진다."""
+    seeded = seed(sf)
+    token = "ghp_" + "Z" * 30
+    fake = FakeAdapter({IMPL: [implementer_ok(), implementer_ok()], A: [review(), review()],
+                        B: [review(), review()]})  # fmt: skip
+    leaky = CheckSpec("lint", [PY, "-c", f"print('{token}'); raise SystemExit(1)"], 30)
+    config = RunnerConfig(checks=[leaky], workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          max_fix_retries=1)  # fmt: skip
+    prompts: list[str] = []
+    impl = Tagged(fake, before=[lambda r: prompts.append(r.prompt)] * 2)  # pyright: ignore[reportUnknownLambdaType, reportUnknownMemberType, reportUnknownArgumentType]
+    await TaskRunner(sf, {IMPL: impl, A: fake, B: fake}, config).run_project(seeded.project_id)  # type: ignore[dict-item]
+    task = only_task(sf)
+    assert task.last_feedback_json and "검사 실패: lint" in task.last_feedback_json
+    assert token not in task.last_feedback_json and "REDACTED" in task.last_feedback_json
+    assert len(prompts) == 2 and "검사 실패: lint" in prompts[1]
+    assert token not in prompts[1]

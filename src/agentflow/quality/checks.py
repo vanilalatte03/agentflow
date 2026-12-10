@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import dataclasses
 import os
+import re
 import signal
 import tempfile
 import time
@@ -46,6 +47,9 @@ class CheckResult:
     output_tail: str
     log_path: str | None = None
     tool_version: str | None = None
+    version_missing: bool = False
+    """검사는 실행됐지만 버전을 확인하지 못해 도구 없음으로 바꾼 결과. 실행 결과의 결함은
+    구현 에이전트에게 전달해야 하므로 구분한다 (10회차 B, AC-09.1)."""
 
 
 def _tail(data: bytes) -> str:
@@ -54,9 +58,16 @@ def _tail(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+CHECK_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+"""검사 이름 형식. 이름이 로그 파일 이름이 되므로 경로 문자를 막는다. `ruff`와 `./ruff`,
+`Ruff`(대소문자 구분 없는 파일 시스템)가 같은 로그로 겹치지 않게 한다 (10회차 B, AC-08.1)."""
+
+
 def _write_log(log_dir: Path, name: str, text: str) -> str | None:
     """로그를 쓴다. 못 쓰면 None. 로그 쓰기 실패가 나머지 검사를 멈추지 않게 한다 (7회차 B).
     로그 경로가 없는 결과는 AC-08.1 증거가 빠진 것이므로 실행기가 통과로 보지 않는다."""
+    if CHECK_NAME_RE.fullmatch(name) is None:
+        return None  # 형식 밖의 이름은 다른 검사의 로그를 덮을 수 있다
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
         path = log_dir / f"{name}.log"
@@ -237,7 +248,11 @@ async def run_checks(
             # 버전을 확인할 수 없으면 AC-08.1 증거가 빠진 것이다. 통과로 두지 않는다 (B4).
             note = "\n[agentflow] 도구 버전을 확인할 수 없음: 도구 없음으로 판정"
             result = dataclasses.replace(
-                result, passed=False, tool_missing=True, output_tail=result.output_tail + note
+                result,
+                passed=False,
+                tool_missing=True,
+                version_missing=True,
+                output_tail=result.output_tail + note,
             )
         results.append(dataclasses.replace(result, tool_version=version))
     return results

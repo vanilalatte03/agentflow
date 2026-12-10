@@ -399,6 +399,10 @@ class WorktreeManager:
         - 저장소 밖을 가리키는 심볼릭 링크와 하위 모듈은 거절한다.
         """
         dest = self.export_root / f"{sha[:12]}-{uuid.uuid4().hex[:8]}"
+        if leaked := config_in_ancestors(dest / "x"):
+            # 생성 때만 보면, 앞 검사(pytest)가 실행한 구현 코드가 복사본의 부모에 설정을
+            # 심어 다음 복사본의 도구를 바꿀 수 있다. 복사본마다 다시 본다 (10회차 A)
+            raise GitError(f"복사본 위치의 상위에 검사 도구 설정이 생김: {leaked[:3]}")
         try:
             listing = run_git_bytes(["ls-tree", "-r", "-z", "--full-tree", sha], self.repo).decode(
                 "utf-8", errors="surrogateescape"
@@ -427,7 +431,9 @@ class WorktreeManager:
             for mode, _oid, rel in entries:
                 if mode == "120000" and not Path(os.path.realpath(dest / rel)).is_relative_to(root):
                     raise GitError(f"복사본 밖을 가리키는 심볼릭 링크 조합: {rel}")
-        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError, RuntimeError) as exc:
+            # RuntimeError: Python 3.12의 Path.resolve()는 순환 링크(a -> b, b -> a)에서 이것을
+            # 던진다. 복사본 준비 실패로 바꿔 리뷰와 검사가 역할별, 검사별로 기록한다 (10회차 B)
             raise GitError(f"스냅샷 {sha[:12]} 내보내기 실패: {exc}") from exc
         return dest
 

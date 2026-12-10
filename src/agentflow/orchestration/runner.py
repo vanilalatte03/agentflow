@@ -79,7 +79,13 @@ from agentflow.persistence.schema import (
     Verification,
     utcnow,
 )
-from agentflow.quality.checks import CheckResult, CheckSpec, is_standard_tool_check, run_checks
+from agentflow.quality.checks import (
+    CHECK_NAME_RE,
+    CheckResult,
+    CheckSpec,
+    is_standard_tool_check,
+    run_checks,
+)
 from agentflow.quality.suppressions import Suppressions, parse_unified_zero, scan
 
 DEFAULT_RUN_LEASE_SEC = 120.0
@@ -194,6 +200,10 @@ class TaskRunner:
         if real and config.workspace is None and not config.allow_unisolated:
             # 실제 에이전트를 격리 없이(현재 디렉터리에서) 돌리지 않는다 (fail-closed)
             raise ValueError(f"실제 어댑터 {real}는 작업 공간(workspace) 없이 실행할 수 없음")
+        bad_names = sorted(c.name for c in config.checks if CHECK_NAME_RE.fullmatch(c.name) is None)
+        if bad_names:
+            # 이름이 로그 파일 이름이 된다. `./ruff`가 `ruff` 로그를 덮지 못하게 한다 (10회차 B)
+            raise ValueError(f"검사 이름 형식 오류 (영문 소문자, 숫자, -, _): {bad_names}")
         dupes = sorted(
             {c.name for c in config.checks if [x.name for x in config.checks].count(c.name) > 1}
         )
@@ -1193,10 +1203,14 @@ class TaskRunner:
             Finding(
                 severity=Severity.HIGH,
                 description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
-                evidence=r.output_tail[-2000:],
+                # DB와 구현 에이전트(외부 CLI)로 가므로 비밀값을 가린다 (10회차 A, CLAUDE.md 6)
+                evidence=redact(r.output_tail[-2000:]),
             )
             for r in results
-            if not r.passed and not r.tool_missing and r.exit_code is not None
+            if not r.passed
+            and r.exit_code is not None
+            # 버전 조회만 실패한 검사도 실행 결과가 실패면 결함을 전달한다 (10회차 B, AC-09.1)
+            and (not r.tool_missing or (r.version_missing and (r.timed_out or r.exit_code != 0)))
         ]
         if copy_error is not None:
             return _EnvError(copy_error, failed)

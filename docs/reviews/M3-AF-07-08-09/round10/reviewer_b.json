@@ -1,0 +1,75 @@
+{
+  "_meta": {
+    "commit_sha": "cbf35af8560cdfd27d72d8feff33a892a468bd1e",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 624596,
+      "cached_input_tokens": 546432,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3534,
+      "reasoning_output_tokens": 689
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 86420,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "cbf35af8560cdfd27d72d8feff33a892a468bd1e",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/git/repo.py",
+        "line": 473,
+        "description": "AC-09.2 위반. 수정본에 순환 심볼릭 링크를 가리키는 링크가 있으면 Python 3.12의 Path.resolve()가 RuntimeError를 던진다. 공유 작업 공간의 변조가 없어도 리뷰가 중단되고 자동 검증 전체가 건너뛰어진다.",
+        "evidence": "같은 디렉터리에 a → b, b → a, c → a를 커밋하면 export의 422줄에서 a와 b를 먼저 쓴 뒤 c의 링크 대상을 해석한다. 430줄의 예외 처리에는 RuntimeError가 없다. runner.py 977줄의 TaskGroup은 리뷰 오류로 종료되고, 이어 실행되는 _validate도 1172줄에서 GitError만 처리하므로 같은 오류에서 검사 루프가 중단된다.",
+        "suggested_test": "정상 스냅샷이 수정 요청을 받은 뒤 순환 링크가 포함된 스냅샷으로 바뀌는 통합 테스트를 추가한다. 복사본 준비 실패를 역할별 및 검사별로 기록하고, 전체 검사 항목을 처리한 뒤 사유와 함께 차단하는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 197,
+        "description": "AC-08.1 위반. 설정된 E2E 검사의 이름이 표준 도구 로그와 같은 파일 경로로 해석되면, 게이트가 통과해도 표준 도구의 로그가 E2E 로그로 덮인다.",
+        "evidence": "RunnerConfig는 검사 이름 문자열이 완전히 같은 경우만 거부한다. checks.py 62~63줄은 이름을 파일 경로에 직접 사용하므로 `ruff`와 `./ruff`는 같은 `ruff.log`에 쓴다. runner.py 1219~1223줄은 서로 다른 검사 행에 같은 증거 경로를 저장한다.",
+        "suggested_test": "표준 검사 묶음 뒤에 이름이 `./ruff`인 E2E 검사를 추가한다. 설정이 거부되거나 Ruff와 E2E의 원본 로그가 각각 다른 경로에 보존되어야 한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 239,
+        "description": "AC-09.1 위반. 검사가 실제 결함을 보고하며 0이 아닌 코드로 끝난 뒤 버전 조회도 실패하면, 차단을 해제하고 다시 실행해도 해당 결함이 구현 에이전트의 구조화된 피드백에 들어가지 않는다.",
+        "evidence": "버전 조회 실패는 이미 실행된 검사 결과의 tool_missing을 True로 덮어쓴다. runner.py 1192~1204줄은 tool_missing인 결과를 결함 목록에서 제외한다. 455~460줄은 이 목록에 남은 결함만 차단 해제 후 전달할 피드백으로 저장한다.",
+        "suggested_test": "설정된 E2E 검사 본문이 구체적인 실패 메시지와 종료 코드 1을 반환하고 버전 조회도 실패하도록 한다. 환경 오류로 차단되더라도 검사 결함이 저장되고, 차단 해제 후 구현 요청의 review_feedback에 포함되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 221,
+        "description": "AC-07.2의 입력 내용 검사에서 작업 공간 복사본 항목이 빠져 있다. v4 기준인 두 리뷰어의 스냅샷 내용 동일성을 기존 테스트가 직접 검증하지 않는다.",
+        "evidence": "이 테스트는 workspace 설정 없이 실행하여 프롬프트와 결함 표식을 검사한다. test_m3_review_fixes.py 58~63줄의 별도 테스트는 workdir 경로가 다르다는 점만 확인한다. 한 역할의 복사본에만 부가 파일이 생기는 회귀는 두 테스트를 모두 통과할 수 있다.",
+        "suggested_test": "실제 WorktreeManager를 사용하는 두 회차 테스트에서 어댑터 호출 시점에 각 복사본의 파일 목록, 내용, 모드를 캡처해 같은 SHA의 A/B 입력을 대조한다. 이전 결함을 반영한 커밋 파일은 양쪽에 동일하게 포함될 수 있도록 한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}

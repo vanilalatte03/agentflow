@@ -1,0 +1,14 @@
+{
+  "commit_sha": "cbf35af8560cdfd27d72d8feff33a892a468bd1e",
+  "requirements": [
+    "AF-07",
+    "AF-08",
+    "AF-09"
+  ],
+  "snapshot_unchanged": true,
+  "gate_passed": false,
+  "reasons": [
+    "reviewer_b: 차단 결함 4건",
+    "reviewer_b: changes_requested"
+  ]
+}
