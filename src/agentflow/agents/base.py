@@ -37,11 +37,16 @@ def validate_output[M: BaseModel](result: AgentResult, model: type[M]) -> M:
         raise OutputValidationError("출력이 비어 있음")
     try:
         data: object = json.loads(result.raw_output)
-    except json.JSONDecodeError as exc:
-        raise OutputValidationError(f"JSON 파싱 실패: {exc.msg}") from exc
+    except ValueError as exc:
+        # JSONDecodeError뿐 아니라 너무 긴 정수(int 자릿수 한도) 같은 ValueError도
+        # 역할 단위 검증 실패로 바꾼다. 상대 리뷰를 취소하지 않기 위함 (12회차 B)
+        msg = exc.msg if isinstance(exc, json.JSONDecodeError) else type(exc).__name__
+        raise OutputValidationError(f"JSON 파싱 실패: {msg}") from exc
     del data  # JSON 문법만 먼저 확인한다
     try:
         # strict: "false" 같은 문자열을 bool로 바꾸는 느슨한 변환을 하지 않는다 (AC-07.3, 3회차 B)
         return model.model_validate_json(result.raw_output, strict=True)
     except ValidationError as exc:
         raise OutputValidationError(f"스키마 불일치: {exc.error_count()}개 오류") from exc
+    except ValueError as exc:  # 검증기 밖에서 나는 값 오류도 실행 예외로 새지 않게 한다
+        raise OutputValidationError(f"스키마 불일치: {type(exc).__name__}") from exc

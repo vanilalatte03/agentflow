@@ -172,6 +172,9 @@ class _Hold:
 @dataclass(frozen=True)
 class _Snap:
     sha: str
+    # 허용 경로 밖 변경이 있으면 그 사유. 게이트에서 실패시키되 리뷰와 검사 전체는
+    # 그대로 실행한다 (AC-06.3, AC-09.2, 12회차 B)
+    path_violation: str | None = None
 
 
 @dataclass(frozen=True)
@@ -484,6 +487,11 @@ class TaskRunner:
                 else []
             )
             gate_findings += self._record_suppressions(ctx, sha, is_fake, supp)
+            if snapshot.path_violation is not None:
+                # 경로 위반 수정본도 리뷰와 검사 전체를 마친 뒤 게이트에서 실패한다
+                gate_findings.append(
+                    Finding(severity=Severity.HIGH, description=snapshot.path_violation)
+                )
             if env_error is not None or isinstance(gate, _EnvError):
                 # 환경 문제로 멈추더라도 이 회차의 결함은 저장한다. 사람이 차단을 풀고 다시
                 # 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 8회차 B)
@@ -666,9 +674,10 @@ class TaskRunner:
                 )
             )
         if bad:
-            return (
+            return _Snap(
+                snap.sha,
                 f"허용 경로 밖 변경 (AC-06.3): {bad}. 이 파일들의 변경을 되돌려라. "
-                f"허용 경로: {self._config.allowed_paths}"
+                f"허용 경로: {self._config.allowed_paths}",
             )
         return _Snap(snap.sha)
 

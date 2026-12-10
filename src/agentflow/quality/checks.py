@@ -94,10 +94,13 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,  # 시간 초과 시 손자 프로세스까지 정리하기 위함
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         # 없는 경로뿐 아니라 실행 권한 없음 등 실행 자체가 안 되는 경우도 도구 없음이다.
         # 실행기가 예외로 죽지 않게 하고 로그 경로도 남긴다 (M3 교차 리뷰 A4).
-        text = f"도구 실행 불가: {spec.argv[0]} ({type(exc).__name__}: {exc.strerror or exc})"
+        # 인자에 NUL 문자가 있으면 ValueError가 난다. 이것도 나머지 검사를 건너뛰게 하지
+        # 않는다 (12회차 B)
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        text = f"도구 실행 불가: {spec.argv[0]} ({type(exc).__name__}: {detail})"
         log_path = (
             await asyncio.to_thread(_write_log, log_dir, spec.name, text) if log_dir else None
         )

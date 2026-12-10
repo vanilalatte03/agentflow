@@ -256,9 +256,18 @@ async def test_editing_acceptance_tests_fails_the_snapshot(
                 .order_by(Verification.id)
             )
         ]
+        pytest_shas = {
+            v.commit_sha
+            for v in s.scalars(
+                select(Verification).where(Verification.check_type == "check:pytest")
+            )
+        }
     assert paths == ["failed", "passed"]
     assert task.status == "verified"
-    assert fake.calls(A) == 1  # 경로 위반 스냅샷은 리뷰 비용을 쓰지 않는다
+    # 12회차 B(AC-09.2): 경로 위반 수정본도 리뷰 A/B와 검사 전체를 다시 실행한 뒤 게이트에서
+    # 실패한다. 예전(ADR-0009 초판)에는 리뷰 전 사전 게이트로 리뷰를 건너뛰어 1회였다.
+    assert (fake.calls(A), fake.calls(B)) == (2, 2)
+    assert len(pytest_shas) == 2
 
 
 async def test_failing_acceptance_tests_fail_the_gate(

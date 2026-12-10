@@ -21,6 +21,7 @@ CHECKS = "src/agentflow/quality/checks.py"
 DB = "src/agentflow/persistence/db.py"
 SCHEMA = "src/agentflow/persistence/schema.py"
 REPO = "src/agentflow/git/repo.py"
+BASE = "src/agentflow/agents/base.py"
 
 # (파일, 원래 코드, 변형 코드, 설명)
 MUTANTS: list[tuple[str, str, str, str]] = [
@@ -99,8 +100,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "        if bad:\n            return (",
-        "        if False:\n            return (",
+        "        if bad:\n            return _Snap(",
+        "        if False:\n            return _Snap(",
         "허용 경로 검사 제거",
     ),
     (
@@ -404,8 +405,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         CHECKS,
-        "    except OSError as exc:\n        # 없는 경로뿐",
-        "    except FileNotFoundError as exc:\n        # 없는 경로뿐",
+        "    except (OSError, ValueError) as exc:\n        # 없는 경로뿐",
+        "    except (FileNotFoundError, ValueError) as exc:\n        # 없는 경로뿐",
         "A4 실행 권한 없음 미처리",
     ),
     (
@@ -834,6 +835,30 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        if not failed and any(not r.passed for r in results):",
         "        if False:",
         "R11 종료 코드 없는 실패를 통과로",
+    ),
+    (
+        BASE,
+        "    except ValueError as exc:\n        # JSONDecodeError",
+        "    except json.JSONDecodeError as exc:\n        # JSONDecodeError",
+        "R12 긴 정수 JSON 오류 전파",
+    ),
+    (
+        CHECKS,
+        "    except (OSError, ValueError) as exc:\n        # 없는",
+        "    except OSError as exc:\n        # 없는",
+        "R12 NUL 인자 예외 전파",
+    ),
+    (
+        GATE,
+        "            feedback.extend(f for f in review.findings if not is_blocking(f))",
+        "            feedback.extend([])",
+        "R12 비차단 결함 피드백 누락",
+    ),
+    (
+        RUNNER,
+        "            if snapshot.path_violation is not None:",
+        "            if False:",
+        "R12 경로 위반 수정본 통과",
     ),
 ]
 

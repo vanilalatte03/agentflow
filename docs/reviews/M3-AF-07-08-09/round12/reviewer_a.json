@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "79ff4846038f7f804c6fcbe27a1bdf212ad2e39e",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 21,
+    "duration_ms": 139276,
+    "estimated_list_cost_usd": 1.2827922,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "79ff4846038f7f804c6fcbe27a1bdf212ad2e39e",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 405,
+        "description": "구현 출력 오류, 허용 경로 밖 변경, 스냅샷 실패, '변경 없음'으로 스냅샷이 실패하면 feedback 전체를 그 실패 사유 하나로 바꾸고 last_feedback_json도 덮어쓴다(405-406행). 그래서 직전 회차의 리뷰 A/B 결함과 검사 결함이 다음 구현 프롬프트(review_feedback)에서 사라진다. 예: 1회차에 리뷰가 AC 위반을 찾음 → 2회차 구현자가 고치다 허용 경로 밖 파일을 건드림 → 3회차 프롬프트에는 '허용 경로 밖 변경'만 들어가고 원래 결함은 빠진다. 다음 스냅샷에서 리뷰가 다시 돌기 때문에 잘못된 통과로 이어지지는 않는다. 다만 재시도 예산(기본 3)을 낭비해 BLOCKED에 이르는 비율이 올라간다. AC-09.1의 취지(결함 피드백 전달)를 부분적으로 약하게 만든다.",
+        "evidence": "runner.py:404-411 `feedback = [Finding(severity=Severity.HIGH, description=snapshot)]; self._save_feedback(task_id, feedback)`. tests/ 안에서 review_feedback를 확인하는 테스트(test_m3_review_fixes.py:226, test_m3_cross_review_fixes.py:589)는 스냅샷 실패 뒤에도 이전 결함이 남는 경우를 다루지 않는다.",
+        "suggested_test": "1회차: 리뷰어 changes_requested(blocker) → 2회차: 구현자가 허용 경로 밖 파일을 바꿈 → 3회차 구현 프롬프트의 review_feedback에 1회차 blocker 설명이 남아 있는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 132,
+        "description": "모듈 실행기 검사가 '도구 없음'인지는 종료 코드 127과 출력 표식으로 판정한다. 그런데 pytest 검사는 구현 코드를 실행하므로 둘 다 대상 코드가 만들 수 있다(테스트나 conftest에서 표식을 출력한 뒤 os._exit(127)). 이렇게 되면 tool_missing=True, version_missing=False가 되고, runner.py:1236 필터 때문에 그 pytest 실패는 결함 목록에서 빠진다. 그 뒤 '필수 검사 도구 없음' 환경 오류로 BLOCKED가 된다. 결과가 통과로 바뀌지는 않는다(fail-closed). 하지만 실제 테스트 실패가 '도구 없음'으로 잘못 기록되고 구현 피드백에서도 빠진다. 코드 주석('문구만으로 판정하지 않는다')이 기대하는 보장보다 약하다.",
+        "evidence": "checks.py:131-132 `module_missing = code == _MISSING_EXIT and f\"{_MISSING_MARK}{spec.module}\" in text`; runner.py:1236 `and (not r.tool_missing or (r.version_missing and ...))`; runner.py:1240-1241",
+        "suggested_test": "conftest.py에서 '[agentflow-launcher] No module named pytest'를 출력하고 os._exit(127)하는 fixture 저장소로 TaskRunner를 실행한다. 이 경우를 도구 없음이 아니라 검사 실패로 기록하는지 확인한다(예: 버전 조회가 성공하면 도구 없음 판정을 뒤집는다).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 990,
+        "description": "복사본 변경은 각 리뷰어가 자기 복사본의 전후 해시를 비교해서만 판정한다. 그래서 리뷰어 A가 같은 export_root 안에 있는 리뷰어 B의 복사본에 쓰면 B의 리뷰만 무효가 되고, 실제로 쓴 A의 리뷰는 유효로 남는다. 또 export 직후 before 해시를 잡기 전(973행)에 상대 리뷰어가 쓰면 그 변경은 감지되지 않는다. 현재 어댑터는 읽기 전용 정책(Claude plan + Read/Glob/Grep, Codex --sandbox read-only)이라 실제로 일어날 가능성은 낮다. 같은 OS 사용자 격리는 K23 범위라서 low로 둔다.",
+        "evidence": "runner.py:973-990: before/after tree_hash는 해당 리뷰어의 copy_dir만 본다. guard(_tamper_guard)는 공유 .git, 사용자 저장소, 구현 worktree만 감시하고 export_root의 다른 복사본은 감시하지 않는다.",
+        "suggested_test": "리뷰어 A 스텁이 형제 복사본 디렉터리에 파일을 쓰게 한다. 이때 두 리뷰가 모두 무효가 되거나 보안 보류가 되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/codex.py",
+        "line": 176,
+        "description": "Codex 어댑터는 출력에 모델 이름이 없어서 요청한 모델(-m)을 result.model로 기록한다. runner.py:1083의 교차 모델 판정은 '두 모델 ID가 모두 확인되고 서로 다르면'을 전제로 하지만, 두 리뷰어가 모두 Codex이고 -m 값만 다르면 확인되지 않은 요청값으로 cross_model=True(basis=model)가 기록된다. 현재 실제 구성(Claude + Codex)에서는 adapter 기준으로 판정되므로 영향이 없다.",
+        "evidence": "codex.py:175-176 `return result.model_copy(update={\"model\": request.model})`; runner.py:1083-1084",
+        "suggested_test": "두 리뷰어 모두 CodexAdapter에 서로 다른 model을 줬을 때 cross_model_basis가 확인된 모델과 요청된 모델을 구분해 기록하는지 시험한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 238,
+        "description": "필수 검사 하한(네 도구), 버전 명령, 표준 인터프리터 확인은 config.workspace가 있을 때만 적용된다. allow_unisolated=True이면 실제(non-fake) 어댑터도 workspace 없이 허용된다(215행). 그러면 pytest 하나만 있는 검사 구성으로도 게이트를 지날 수 있다. 이 경우 증거는 is_fake=True로 기록되므로(465행) verified 진척에는 들어가지 않는다. 또 이 옵션은 테스트 전용이고 CLI/API에 노출되어 있지 않다. 그래도 allow_reduced_checks와 달리 실제 어댑터와 함께 쓰는 것을 막지는 않는다.",
+        "evidence": "runner.py:215 `if real and config.workspace is None and not config.allow_unisolated`; runner.py:238 `if config.workspace is not None:`; runner.py:235 allow_reduced_checks만 실제 어댑터와 함께 쓰는 것을 막는다.",
+        "suggested_test": "실제 어댑터 표시(is_fake_adapter=False)와 allow_unisolated=True, 검사 목록 [pytest]만으로 TaskRunner를 만들 때 ValueError가 나는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1198,
+        "description": "_validate 안의 guard()는 동기로 호출되어 이벤트 루프에서 직접 돈다. guard는 공유 .git 전체 rglob과 해시, git status --ignored, 구현 worktree 전체 tree_hash를 수행한다. _review에서는 asyncio.to_thread(guard)로 호출하는데, 여기서는 그렇게 하지 않아 일관성이 없다. 저장소가 크면 이 시간 동안 heartbeat 코루틴이 멈추고, run_lease_sec(120초)을 넘기면 다른 실행이 이 작업을 고아로 복구할 수 있다.",
+        "evidence": "runner.py:1198 `if (tamper := guard()) is not None:` 대 runner.py:952 `await asyncio.to_thread(guard)`; 474행도 동기 호출이다.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
