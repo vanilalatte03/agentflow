@@ -37,6 +37,10 @@ def validate_output[M: BaseModel](result: AgentResult, model: type[M]) -> M:
         raise OutputValidationError("출력이 비어 있음")
     try:
         data: object = json.loads(result.raw_output)
+    except RecursionError as exc:
+        # 깊게 중첩된 JSON은 디코더가 RecursionError를 던진다. 역할 단위 실패로 격리한다
+        # (15회차 A, AC-07.3)
+        raise OutputValidationError("JSON 파싱 실패: 중첩이 너무 깊음") from exc
     except ValueError as exc:
         # JSONDecodeError뿐 아니라 너무 긴 정수(int 자릿수 한도) 같은 ValueError도
         # 역할 단위 검증 실패로 바꾼다. 상대 리뷰를 취소하지 않기 위함 (12회차 B)

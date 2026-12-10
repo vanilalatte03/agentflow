@@ -1,0 +1,79 @@
+{
+  "_meta": {
+    "commit_sha": "fb4f3494c0f68e6b21b041832ee27a980e6133ab",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 21,
+    "duration_ms": 151248,
+    "estimated_list_cost_usd": 1.3400007999999999,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "fb4f3494c0f68e6b21b041832ee27a980e6133ab",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/agents/base.py",
+        "line": 39,
+        "description": "validate_output는 json.loads에서 ValueError만 잡는다. 깊게 중첩된 JSON(예: '[' 수천 개)을 받으면 CPython json 디코더가 RecursionError를 던지는데, 이는 ValueError가 아니므로 OutputValidationError로 바뀌지 않는다. Codex 어댑터는 agent_message의 text 문자열을 다시 파싱하지 않고 그대로 raw_output으로 넘긴다(codex.py:272-289, 219). 그래서 이 예외는 runner.py:1012의 _review_problem에서 one() 밖으로 나간다. 그러면 TaskGroup이 상대 리뷰어를 취소해 프로세스가 죽고, 이 회차의 Review 행은 두 역할 모두 저장되지 않는다(runner.py:1039 이후에 도달하지 못함). 12회차 B 주석(base.py:41-42)이 '상대 리뷰를 취소하지 않기 위함'이라고 밝힌 의도와 달리, 역할 단위 실패로 격리되지 않는 경로가 남아 있다. 결과는 except* Exception → env_error → 차단이라 fail-closed지만, 이 경우 AC-07.3의 역할별 저장이 깨진다. Codex --output-schema가 실제로 이런 출력을 막는지는 확인하지 않았다.",
+        "evidence": "base.py:38-44 `except ValueError` only; runner.py:1009-1013 bad_output 계산이 one() 안에서 try 없이 실행됨; runner.py:1027-1033 TaskGroup",
+        "suggested_test": "Fake 리뷰어 A가 raw_output='['*100000+']'*100000을 돌려줄 때, 리뷰어 B의 Review 행이 저장되고 A만 InvalidReview로 기록되는지 확인한다. validate_output에서 RecursionError도 OutputValidationError로 바꾸는 방식으로 고친다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1076,
+        "description": "리뷰어 findings(description, evidence)는 마스킹 없이 Review.findings_json에 저장된다. 이 값은 gate.feedback을 거쳐 last_feedback_json과 구현 에이전트 프롬프트에도 그대로 들어간다(runner.py:519-520, 1381). 반면 검사 실패 evidence는 '비밀값을 가린다 (10회차 A, CLAUDE.md 6)'며 redact를 거친다(runner.py:1250). 리뷰어가 스냅샷의 비밀값을 근거로 인용하면 그 값이 DB와 외부 CLI 입력에 그대로 들어간다. 크기 제한도 없다.",
+        "evidence": "runner.py:1076-1080 json.dumps(review.findings) 저장, redact/bounded 없음; runner.py:1250 검사 evidence에만 redact 적용",
+        "suggested_test": "evidence에 'sk-...' 형태 토큰이 든 리뷰 결과를 넣고, Review.findings_json과 다음 구현 프롬프트에 원문이 없는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 414,
+        "description": "스냅샷 실패 경로(구현 출력 오류, '변경 없음', 스냅샷 git 실패)는 feedback을 그 사유 하나로 통째로 바꿔 저장한다. 직전 회차의 리뷰와 검사 결함 목록은 이때 사라진다. 예: 리뷰 결함 F를 받은 구현 에이전트가 출력 형식만 틀리면, 다음 시도는 '구현 출력 오류'만 받고 F를 받지 못한다. worktree는 그대로 이어지므로 미완성 수정 위에서 지시 없이 재시도하게 되어 재시도 예산이 낭비된다. AC-09.1의 '결함 피드백 전달'이 이 경로에서 부분적으로 끊긴다.",
+        "evidence": "runner.py:414-415 `feedback = [Finding(... snapshot)]`; self._save_feedback(task_id, feedback)",
+        "suggested_test": "1회차 changes_requested(F) → 2회차 구현 출력 스키마 오류 → 3회차 구현 프롬프트의 review_feedback에 F와 출력 오류가 모두 있는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 508,
+        "description": "환경 오류로 차단될 때 이 회차 결함(pending)이 비어 있으면 last_feedback_json을 갱신하지 않는다. 그래서 이전 회차의 결함이 남는다. 이번 수정본이 리뷰와 검사를 모두 통과했는데 복사본 준비만 실패한 경우, 사람이 차단을 풀고 다시 실행하면 이미 고친 결함을 다시 고치라는 피드백이 구현 에이전트에게 전달된다(_load_feedback, runner.py:364). 보안 보류 경로(runner.py:467, 487)도 같다.",
+        "evidence": "runner.py:504-509 `if pending: self._save_feedback(...)`; else 분기 없음",
+        "suggested_test": "1회차 changes_requested → 2회차 리뷰/검사 통과 + 리뷰 복사본 준비 실패로 차단 → last_feedback_json이 1회차 결함이 아닌지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1218,
+        "description": "guard()는 async 경로(runner.py:461, 483, 1218)에서 이벤트 루프 스레드에서 동기로 실행된다. 이 안에서 tree_hash(구현 worktree 전체 읽기)와 git status를 돈다. 그동안 heartbeat 태스크가 멈춘다. worktree가 크거나 디스크가 느려서 run_lease_sec(기본 120초)를 넘기면, 다른 실행의 recover_orphans가 이 작업을 고아로 보고 복구할 수 있다. 리뷰 2회차 앞에서는 to_thread로 부르면서(runner.py:969) 여기서는 그렇게 하지 않아 일관성이 없다.",
+        "evidence": "runner.py:461 `guard()`, 483 `tamper = guard()`, 1218 `if (tamper := guard())` vs 969 `await asyncio.to_thread(guard)`",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

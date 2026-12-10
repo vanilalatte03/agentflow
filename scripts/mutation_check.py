@@ -94,14 +94,14 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     # M2: 격리와 스냅샷
     (
         RUNNER,
-        "        return _Snap(snap.sha)",
-        "        return _Snap(impl.commit_sha or snap.sha)",
+        "        return _Snap(snap.sha, violation, output_error)",
+        "        return _Snap((impl and impl.commit_sha) or snap.sha, violation, output_error)",
         "에이전트가 보고한 SHA 신뢰",
     ),
     (
         RUNNER,
-        "        if bad:\n            return _Snap(",
-        "        if False:\n            return _Snap(",
+        "            if bad\n            else None",
+        "            if False\n            else None",
         "허용 경로 검사 제거",
     ),
     (
@@ -892,6 +892,36 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "feedback = [*gate_findings, *decision.advisory]",
         "feedback = gate_findings",
         "R14 검사 실패 시 리뷰 비차단 결함 누락",
+    ),
+    (
+        RUNNER,
+        "            elif not reviewed:",
+        "            elif False:",
+        "R15 유효 리뷰 없는 리뷰어도 교차 모델로 기록",
+    ),
+    (
+        RUNNER,
+        "                if decision.passed:\n                    # 리뷰는",
+        "                if pending and decision.passed:\n                    # 리뷰는",
+        "R15 도구 미설치만으로 차단 시 비차단 결함 누락",
+    ),
+    (
+        RUNNER,
+        "        return _Snap(snap.sha, violation, output_error)",
+        "        return output_error or _Snap(snap.sha, violation, output_error)",
+        "R15 출력 오류 수정본의 리뷰와 검사 생략",
+    ),
+    (
+        BASE,
+        "    except RecursionError as exc:",
+        "    except ZeroDivisionError as exc:",
+        "R15 깊은 중첩 JSON이 실행 예외로 샘",
+    ),
+    (
+        RUNNER,
+        "        return None if text is None else bounded(redact(text), FINDING_TEXT_LIMIT)",
+        "        return None if text is None else bounded(text, FINDING_TEXT_LIMIT)",
+        "R15 리뷰 결함 문구의 비밀값 마스킹 누락",
     ),
 ]
 

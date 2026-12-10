@@ -175,6 +175,9 @@ class _Snap:
     # 허용 경로 밖 변경이 있으면 그 사유. 게이트에서 실패시키되 리뷰와 검사 전체는
     # 그대로 실행한다 (AC-06.3, AC-09.2, 12회차 B)
     path_violation: str | None = None
+    # 구현 응답이 스키마에 맞지 않아도 파일을 실제로 바꿨으면 그 수정본을 리뷰와 검사 전체로
+    # 검증한 뒤 게이트에서 실패시킨다 (AC-09.2, 15회차 B)
+    output_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -418,6 +421,9 @@ class TaskRunner:
                         _mark_attempt_invalid(s, impl_attempt, snapshot)
                 self._move(run_id, task_id, TaskEvent.IMPLEMENTATION_FAILED, {"reason": snapshot})
                 continue
+            if snapshot.output_error is not None:
+                with self._sf.begin() as s:
+                    _mark_attempt_invalid(s, impl_attempt, snapshot.output_error)
             sha = snapshot.sha
             self._set_snapshot(task_id, sha)
             self._move(run_id, task_id, TaskEvent.SNAPSHOT_CREATED, {"sha": sha})
@@ -498,12 +504,19 @@ class TaskRunner:
                 gate_findings.append(
                     Finding(severity=Severity.HIGH, description=snapshot.path_violation)
                 )
+            if snapshot.output_error is not None:
+                # 출력 오류 수정본도 리뷰와 검사 전체를 마친 뒤 게이트에서 실패한다 (15회차 B)
+                gate_findings.append(
+                    Finding(severity=Severity.HIGH, description=snapshot.output_error)
+                )
             if env_error is not None or isinstance(gate, _EnvError):
                 # 환경 문제로 멈추더라도 이 회차의 결함은 저장한다. 사람이 차단을 풀고 다시
                 # 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 8회차 B)
                 pending = [*decision.feedback, *gate_findings]
-                if pending and decision.passed:
-                    # 리뷰는 통과했어도 수정 회차가 되면 리뷰의 비차단 결함도 넘긴다 (14회차 B)
+                if decision.passed:
+                    # 리뷰는 통과했어도 환경 오류로 멈추면 차단을 푼 뒤 수정 회차가 될 수 있다.
+                    # 다른 결함이 없어도(예: 필수 도구 미설치만) 비차단 결함을 넘긴다
+                    # (14, 15회차 B, AC-09.1)
                     pending += decision.advisory
                 if pending:
                     self._save_feedback(task_id, pending)
@@ -654,22 +667,30 @@ class TaskRunner:
 
         작업 공간이 있으면 에이전트가 보고한 SHA를 쓰지 않고 오케스트레이터가 직접 커밋한다.
         """
-        impl = self._parse(impl_result, ImplementationOutput)
-        if isinstance(impl, str):
-            return f"구현 출력 오류: {impl}"
-        if impl.task_id != ctx.key:
-            return f"구현 출력 오류: 작업 불일치 {impl.task_id}"
+        parsed = self._parse(impl_result, ImplementationOutput)
+        impl: ImplementationOutput | None = None
+        output_error: str | None = None
+        if isinstance(parsed, str):
+            output_error = f"구현 출력 오류: {parsed}"
+        elif parsed.task_id != ctx.key:
+            output_error = f"구현 출력 오류: 작업 불일치 {parsed.task_id}"
+        else:
+            impl = parsed
         workspace = self._config.workspace
         if wt is None or workspace is None:
+            if impl is None:
+                return output_error or "구현 출력 오류"
             if not impl.commit_sha:
                 return "구현 출력 오류: 스냅샷 SHA 없음"
             return _Snap(impl.commit_sha)
+        summary = impl.summary[:72] if impl is not None else "구현 출력 오류"
         try:
-            snap = workspace.snapshot(wt, f"AgentFlow {ctx.key} run {run_id}: {impl.summary[:72]}")
+            snap = workspace.snapshot(wt, f"AgentFlow {ctx.key} run {run_id}: {summary}")
         except GitError as exc:
             return f"스냅샷 실패: {exc}"
         if not snap.changed_files:
-            return "변경 없음: 기준 커밋 대비 바뀐 파일이 없다"
+            # 바뀐 파일이 없으면 검증할 수정본도 없다. 출력 오류가 있으면 그 사유를 우선한다
+            return output_error or "변경 없음: 기준 커밋 대비 바뀐 파일이 없다"
         bad = disallowed_paths(snap.changed_files, self._config.allowed_paths)
         with self._sf.begin() as s:
             s.add(
@@ -683,13 +704,13 @@ class TaskRunner:
                     is_fake=impl_result.is_fake,
                 )
             )
-        if bad:
-            return _Snap(
-                snap.sha,
-                f"허용 경로 밖 변경 (AC-06.3): {bad}. 이 파일들의 변경을 되돌려라. "
-                f"허용 경로: {self._config.allowed_paths}",
-            )
-        return _Snap(snap.sha)
+        violation = (
+            f"허용 경로 밖 변경 (AC-06.3): {bad}. 이 파일들의 변경을 되돌려라. "
+            f"허용 경로: {self._config.allowed_paths}"
+            if bad
+            else None
+        )
+        return _Snap(snap.sha, violation, output_error)
 
     # ------------------------------------------------------------- helpers
     def _load_context(self, task_id: int) -> _TaskContext:
@@ -743,7 +764,7 @@ class TaskRunner:
     def _save_feedback(self, task_id: int, feedback: Sequence[Finding]) -> None:
         with self._sf.begin() as s:
             s.get_one(Task, task_id).last_feedback_json = json.dumps(
-                [f.model_dump(mode="json") for f in feedback], ensure_ascii=False
+                [_masked(f).model_dump(mode="json") for f in feedback], ensure_ascii=False
             )
 
     def _load_feedback(self, task_id: int) -> list[Finding]:
@@ -1076,7 +1097,8 @@ class TaskRunner:
                         findings_json="[]"
                         if isinstance(review, str)
                         else json.dumps(
-                            [f.model_dump(mode="json") for f in review.findings], ensure_ascii=False
+                            [_masked(f).model_dump(mode="json") for f in review.findings],
+                            ensure_ascii=False,
                         ),
                         valid=isinstance(item, ReviewOutput),
                         invalid_reason=None if isinstance(item, ReviewOutput) else item.reason,
@@ -1093,8 +1115,13 @@ class TaskRunner:
             adapters = {r.value: res.adapter for r, res in called}
             models = {r.value: res.model for r, res in called}
             known = [m for m in models.values() if m and m != "unknown"]
+            reviewed = all(isinstance(parsed.get(r), ReviewOutput) for r, *_ in outcomes)
             if len(called) < len(outcomes):
                 cross, basis = False, "reviewer_not_called"
+            elif not reviewed:
+                # 호출은 됐어도 유효한 리뷰를 내지 못한 리뷰어가 있으면 교차 리뷰가 수행된
+                # 것이 아니다 (15회차 B, AC-07.5)
+                cross, basis = False, "reviewer_without_valid_review"
             elif len(set(adapters.values())) > 1:
                 cross, basis = True, "adapter"
             elif len(known) == len(models) and len(set(known)) > 1:
@@ -1378,7 +1405,7 @@ class TaskRunner:
             "task": {"id": ctx.key, "title": ctx.title},
             "requirements": ctx.requirements,
             "allowed_paths": self._config.allowed_paths,
-            "review_feedback": [f.model_dump(mode="json") for f in feedback],
+            "review_feedback": [_masked(f).model_dump(mode="json") for f in feedback],
         }
         return json.dumps(body, ensure_ascii=False, indent=2)
 
@@ -1430,6 +1457,28 @@ def _check_interpreter(python: str, workspace: WorktreeManager) -> None:
     )  # fmt: skip
     if probe.returncode != 0 or probe.stdout.strip() not in ("cpython", "pypy"):
         raise ValueError(f"표준 검사의 인터프리터가 Python이 아님: {python}")
+
+
+FINDING_TEXT_LIMIT = 8192
+
+
+def _masked(finding: Finding) -> Finding:
+    """리뷰어나 검사가 낸 결함 문구의 비밀값을 가리고 크기를 제한한다.
+
+    리뷰어가 스냅샷의 비밀값을 근거로 인용하면 DB와 구현 에이전트 프롬프트(외부 CLI 입력)에
+    그대로 들어가기 때문이다 (15회차 A, CLAUDE.md 6)."""
+
+    def clean(text: str | None) -> str | None:
+        return None if text is None else bounded(redact(text), FINDING_TEXT_LIMIT)
+
+    return finding.model_copy(
+        update={
+            "description": clean(finding.description) or "[REDACTED]",
+            "evidence": clean(finding.evidence),
+            "suggested_test": clean(finding.suggested_test),
+            "file": clean(finding.file),
+        }
+    )
 
 
 def _mark_attempt_invalid(session: Session, attempt_id: int, reason: str) -> None:

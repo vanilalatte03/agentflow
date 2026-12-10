@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "commit_sha": "fb4f3494c0f68e6b21b041832ee27a980e6133ab",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 581685,
+      "cached_input_tokens": 507392,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3372,
+      "reasoning_output_tokens": 981
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 84513,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "fb4f3494c0f68e6b21b041832ee27a980e6133ab",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1092,
+        "description": "AC-07.5. 한 리뷰어의 CLI가 시작조차 하지 못해도 어댑터가 다르면 교차 모델 리뷰가 수행된 것으로 기록된다.",
+        "evidence": "runner.py:1092–1099는 호출 시도 ID가 있으면 교차 모델 판정에 포함한다. codex.py:151–153에서 실행 파일이 없으면 Codex는 리뷰 출력 없이 BLOCKED를 반환하지만, 시작 전에 이미 시도 ID가 할당되므로 상대 역할이 Claude이면 reviews_recorded에 cross_model=true가 저장된다. 실제 양쪽 리뷰가 수행된 사례는 docs/evidence/m3/real-run-20261209T162440Z/summary.json에 있다.",
+        "suggested_test": "리뷰 A는 유효한 결과를 반환하고 리뷰 B는 존재하지 않는 CLI 경로를 사용하게 한다. 작업 차단과 함께 교차 모델 미수행이 기록되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 505,
+        "description": "AC-09.1. 두 리뷰가 통과하면서 비차단 결함을 남겼고 필수 도구 미설치만으로 게이트가 차단되면, 그 결함이 차단 해제 후 구현 프롬프트에 전달되지 않는다.",
+        "evidence": "runner.py:1268–1269는 도구 미설치만 발생하면 결함 목록이 빈 _EnvError를 반환한다. 통과한 리뷰의 비차단 결함은 gate.py:87에서 advisory에 저장되지만, runner.py:504–509는 pending에 다른 결함이 하나 이상 있을 때만 advisory를 추가한다. tests/integration/test_m3_round14_fixes.py:104–140은 일반 검사 실패와 별도의 검사 결함이 동반된 환경 오류를 다룬다.",
+        "suggested_test": "한 리뷰에 비차단 결함을 넣고 필수 도구 하나만 미설치 상태로 실행한다. 도구를 복구하고 차단을 해제한 뒤 다음 구현 프롬프트의 review_feedback에 결함의 구조화된 필드가 들어 있는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 657,
+        "description": "AC-09.2. 수정 회차에서 구현자가 실제 파일을 고쳤더라도 마지막 응답이 스키마에 맞지 않으면, 보안 보류 사유 없이 해당 수정본의 리뷰 A/B와 자동 검증 전체를 생략한다.",
+        "evidence": "runner.py:657–659에서 구현 응답 검증 실패가 작업 공간 커밋보다 먼저 반환되고, runner.py:412–420은 수정 내용을 검사하지 않은 채 다음 구현 호출로 넘어간다. repo.py:335–345의 worktree 재사용으로 그 변경은 다음 회차에 남는다. tests/e2e/test_vertical_slice.py:348–359는 잘못된 응답의 재시도를 확인하지만, 그 호출에서 실제 파일을 수정하는 경우는 다루지 않는다.",
+        "suggested_test": "첫 리뷰가 수정을 요청하게 하고, 다음 구현 호출은 실제 worktree의 파일을 고친 뒤 잘못된 JSON을 반환하게 한다. 해당 수정본의 SHA에 두 리뷰와 모든 필수 검사 결과가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}
