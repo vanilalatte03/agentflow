@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "6d22592cc229501e6847ba2f9d9a3e41a89128cb",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 15,
+    "duration_ms": 144780,
+    "estimated_list_cost_usd": 1.145994,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "6d22592cc229501e6847ba2f9d9a3e41a89128cb",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 982,
+        "description": "리뷰 복사본의 '이전' 지문(before)을 내보내기가 끝난 뒤 디스크 상태 그대로 계산한다. 이 값을 스냅샷 트리(ls-tree/blob)와 대조하지 않는다. export(runner.py:967)와 tree_hash(982) 사이에 같은 OS 사용자로 도는 다른 프로세스가 복사본을 바꾸면 그 변경이 기준선에 흡수된다. 예를 들어 병렬로 도는 상대 리뷰어가 같은 export_root 아래 형제 디렉터리에 쓰는 경우다. 그러면 AC-07.4의 전후 비교로 잡히지 않고, 두 리뷰어가 같은 스냅샷을 받는다는 AC-07.2 v4의 전제도 깨진다. 또 상대 리뷰어가 내 복사본을 바꾸면 무효와 재실행은 피해자 쪽에만 일어나고, 바꾼 쪽 리뷰는 유효로 남는다. 현재 리뷰어 정책(Claude: Read,Glob,Grep/plan, Codex: --sandbox read-only)이 쓰기를 막으므로 실제 위험은 낮다. 같은 사용자 격리 문제는 K23 범위라고 볼 수도 있어 AC 위반으로 단정하지는 않는다.",
+        "evidence": "runner.py:967 copy_dir = await self._export_async(sha); runner.py:982 before = await asyncio.to_thread(tree_hash, copy_dir). export()는 blob 해시를 쓰는 시점에만 검증한다 (repo.py:489).",
+        "suggested_test": "export 직후, before 계산 전에 복사본 파일 하나를 바꾸는 훅을 넣는다. 그 리뷰가 무효로 기록되는지 확인한다. 또는 before를 스냅샷 트리에서 계산한 기대 지문과 비교한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 560,
+        "description": "확신은 낮다. _tamper_guard는 공유 .git 지문(index 포함, repo.py:280-319)을 먼저 잡고, 그 뒤 user_repo_state()로 사용자 저장소에 `git status`를 실행한다(repo.py:447). git status는 stat 정보가 바뀌었거나 racy 항목이 있으면 메인 index를 기회가 될 때 다시 쓴다. 그러면 이후 guard() 호출에서 지문이 달라져 '공유 .git 변경 감지'로 보안 보류(hold)가 오탐으로 걸리고, 사람이 확인하기 전까지 실행 전체가 멈춘다. run_task 377-378은 상태를 먼저 보고 지문을 나중에 잡는데, _tamper_guard와 check() 안에서는 순서가 반대다.",
+        "evidence": "runner.py:560 git_before = self._integrity(wt); 561 user_before = self._user_repo_state(); 565-568 check()도 지문을 비교한 뒤 status를 호출한다. integrity_fingerprint는 common_dir/index를 포함하고 .lock만 뺀다.",
+        "suggested_test": "사용자 저장소의 추적 파일 mtime만 바꿔(내용은 그대로) index가 오래된 상태로 만든다. 그 상태에서 _tamper_guard를 만들고 check()를 두 번 불러 None이 나오는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1226,
+        "description": "_review는 예상하지 못한 예외를 except* Exception으로 사유로 바꾼다. 반면 _validate의 run_checks 호출에는 그런 안전망이 없다. _tool_version은 create_subprocess_exec의 OSError만 잡으므로, tempfile.TemporaryDirectory의 OSError(/tmp 공간 부족 등, checks.py:153)나 추가 검사(E2E) version_argv의 NUL 문자에서 나는 ValueError는 run_task 밖으로 나간다. 그러면 실행 루프가 죽고, 작업은 REVIEWING에 남았다가 고아 복구로 PENDING이 된다. 이미 실행한 검사 결과(_store_check_results)와 차단 사유는 기록되지 않는다.",
+        "evidence": "checks.py:153-160: TemporaryDirectory와 OSError 한정 except. runner.py:1226-1231에는 try/finally만 있고 except가 없다.",
+        "suggested_test": "version_argv에 '\\x00'이 들어간 추가 검사를 넣거나, tempfile.TemporaryDirectory가 OSError를 던지도록 monkeypatch한다. 작업이 사유와 함께 BLOCKED로 끝나고 앞서 실행한 검사 결과가 저장되는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 498,
+        "description": "환경 오류로 차단될 때 이번 회차 결함(pending)이 비어 있으면 last_feedback_json을 갱신하지 않는다. 그러면 이전 SHA에 대한 오래된 피드백이 남는다. 사람이 차단을 풀고 다시 실행하면 구현 에이전트가 이미 고친 결함을 다시 받는다(_load_feedback, runner.py:358).",
+        "evidence": "if pending: self._save_feedback(task_id, pending). 비어 있을 때 지우는 분기가 없다.",
+        "suggested_test": "1회차는 changes_requested, 2회차는 두 리뷰어 모두 CLI 없음(BLOCKED)이고 검사는 통과하는 경우를 만든다. 차단 뒤 last_feedback_json이 1회차 결함으로 남지 않는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1398,
+        "description": "_check_interpreter는 검사 인터프리터가 작업 공간 밖에 있도록 강제한다. 그런데 tamper guard는 공유 .git, 사용자 저장소, 구현 worktree만 감시한다(runner.py:558-577). 그래서 pytest가 실행하는 구현 코드가 같은 OS 사용자 권한으로 검사용 가상환경의 site-packages를 바꿔도(.pth 추가, ruff 모듈 교체 등) 감지되지 않는다. 이후 작업의 게이트(AF-08)가 무력화될 수 있다. 같은 사용자 격리 문제이므로 K23에서 다룰 사항으로 보이지만, 위험 기록에 이 경로가 명시되어 있는지 확인이 필요하다.",
+        "evidence": "runner.py:1412: 인터프리터는 repo/root/export_root 밖이어야 한다. runner.py:564-575 check()의 감시 대상에 인터프리터 경로가 없다.",
+        "suggested_test": "검사 회차 전후로 인터프리터의 sys.prefix 아래 site-packages 지문을 비교하는 감시를 추가하고, pytest 안에서 .pth를 쓰는 fixture로 hold가 걸리는지 시험한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 512,
+        "description": "tree_hash는 경로를 surrogateescape로 인코딩하지만 심볼릭 링크 대상은 os.readlink(p).encode()로 엄격하게 인코딩한다. 구현 에이전트가 worktree에 UTF-8이 아닌 링크 대상을 만들면 UnicodeEncodeError가 나고, _tamper_guard 초기화 실패(runner.py:428-435)로 '감시 기준 준비 실패(변조 의심)' 보안 보류가 걸린다. 일반 결함(경로 위반 등)으로 구현 에이전트에게 돌려줄 수 있는 경우인데 사람 개입이 필요한 hold로 처리된다.",
+        "evidence": "repo.py:512 os.readlink(p).encode(). 같은 함수의 533행은 surrogateescape를 쓴다.",
+        "suggested_test": "worktree에 os.symlink(b'\\xff', ...)를 만든 뒤 tree_hash가 예외 없이 지문을 돌려주는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

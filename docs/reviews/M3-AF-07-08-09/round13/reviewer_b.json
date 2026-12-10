@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "commit_sha": "6d22592cc229501e6847ba2f9d9a3e41a89128cb",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 377292,
+      "cached_input_tokens": 309504,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2326,
+      "reasoning_output_tokens": 317
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 59990,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "6d22592cc229501e6847ba2f9d9a3e41a89128cb",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 159,
+        "description": "설정된 추가 검사의 본 명령이 끝난 뒤 버전 조회에서 ValueError가 발생하면 검증 회차가 중단된다. 뒤에 있는 필수 도구가 실행되지 않고, 앞서 실행한 검사 결과도 DB에 저장되지 않아 AC-08.1의 증거가 누락된다.",
+        "evidence": "runner.py:250–253은 버전 명령이 비어 있는지만 확인한다. checks.py:155–160의 버전 조회는 OSError만 처리하며, 256행에서 발생한 예외는 runner.py:1227을 거쳐 전파된다. 검사 결과 저장은 전체 반복이 끝난 뒤인 runner.py:1231에 있다. test_m3_round12_fixes.py:74–84는 본 명령의 잘못된 인자만 검증한다. 이 반례는 코드 경로를 따라 확인했으며 테스트는 재실행하지 않았다.",
+        "suggested_test": "수정 회차에서 성공하는 E2E 본 명령과 잘못된 버전 명령 인자를 가진 설정을 사용한다. 리뷰 A/B와 네 필수 도구가 모두 실행되고, 실행한 검사의 증거가 저장되며, E2E 버전 조회 실패로 게이트가 차단되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.1",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1243,
+        "description": "종료 코드를 얻지 못한 검사 실패는 같은 회차에 종료 코드가 있는 다른 실패가 있으면 구현자 피드백에서 빠진다. 그 검사도 실패로 저장되지만, 다음 수정 요청에는 해당 결함이 전달되지 않는다.",
+        "evidence": "1243행은 종료 코드가 없는 결과를 제외하고, 1251행은 다른 결함이 하나도 없을 때만 누락된 실패를 보충한다. 510행과 522행에서 이 목록이 다음 수정의 피드백이 된다. test_m3_d9_fixes.py:1033–1051은 종료 코드 없는 실패가 유일한 경우만 검증한다.",
+        "suggested_test": "한 회차에 종료 코드 1인 실패와 종료 코드가 없는 시간 초과를 함께 주입하고, 다음 구현 요청의 review_feedback에 두 검사 결함이 각각 구조화되어 들어가는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.1",
+        "file": "src/agentflow/domain/gate.py",
+        "line": 81,
+        "description": "리뷰의 verdict가 pass여도 high 또는 수용 기준 위반 결함이 있으면 수정 회차로 들어간다. 이때 같은 리뷰의 비차단 결함은 누락된다. 게이트가 수정의 근거로 삼은 리뷰에서 어떤 결함을 전달하는지가 verdict 값에 따라 달라진다.",
+        "evidence": "77–80행은 verdict와 관계없이 차단 결함을 피드백에 넣지만, 81–84행은 changes_requested일 때만 나머지 결함을 추가한다. test_m3_round12_fixes.py:145–153은 changes_requested에 대해서만 두 종류의 결함이 전달되는지 확인한다.",
+        "suggested_test": "한 리뷰가 pass와 함께 high 및 medium 결함을 반환하고 다른 리뷰는 결함 없이 통과하도록 한다. 게이트가 수정 회차를 시작하고 다음 구현 요청에 두 결함을 각각 한 번씩 전달하는지 확인한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}

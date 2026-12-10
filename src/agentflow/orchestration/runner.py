@@ -1248,13 +1248,13 @@ class TaskRunner:
             return _EnvError(copy_error, failed)
         if any(r.tool_missing for r in results):
             return _EnvError("필수 검사 도구 없음", failed)
-        if not failed and any(not r.passed for r in results):
-            # 종료 코드를 얻지 못한 실패도 통과로 두지 않는다 (11회차 A)
-            failed = [
-                Finding(severity=Severity.HIGH, description=f"검사 실패: {r.name} (종료 코드 없음)")
-                for r in results
-                if not r.passed
-            ]
+        # 종료 코드를 얻지 못한 실패도 통과로 두지 않는다 (11회차 A). 다른 실패가 함께 있어도
+        # 빠뜨리지 않고 피드백에 넣는다 (13회차 B, AC-09.1). 도구 없음은 위에서 환경 오류다.
+        failed += [
+            Finding(severity=Severity.HIGH, description=f"검사 실패: {r.name} (종료 코드 없음)")
+            for r in results
+            if not r.passed and r.exit_code is None
+        ]
         return failed or None
 
     def _store_check_results(

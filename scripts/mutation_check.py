@@ -383,7 +383,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '[python, "-B", "-c", _LAUNCHER',
         "B6 격리 모드 제거",
     ),
-    (GATE, "            if not review.findings:", "            if False:", "B7 빈 수정 요청 통과"),
+    (
+        GATE,
+        "        if requested and not review.findings:",
+        "        if False:",
+        "B7 빈 수정 요청 통과",
+    ),
     (
         RUNNER,
         "            if env_error is not None or isinstance(gate, _EnvError):",
@@ -832,8 +837,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "        if not failed and any(not r.passed for r in results):",
-        "        if False:",
+        "            if not r.passed and r.exit_code is None\n",
+        "            if False\n",
         "R11 종료 코드 없는 실패를 통과로",
     ),
     (
@@ -859,6 +864,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            if snapshot.path_violation is not None:",
         "            if False:",
         "R12 경로 위반 수정본 통과",
+    ),
+    (
+        CHECKS,
+        "            except (OSError, ValueError):\n                return None",
+        "            except OSError:\n                return None",
+        "R13 버전 조회 ValueError 전파",
+    ),
+    (
+        GATE,
+        "        if blocking or requested:",
+        "        if requested:",
+        "R13 pass 리뷰의 비차단 결함 누락",
     ),
 ]
 

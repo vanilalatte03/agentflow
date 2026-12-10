@@ -149,22 +149,27 @@ async def _tool_version(spec: CheckSpec) -> str | None:
     """버전 문자열. 확인할 수 없으면 None (종료 코드가 0이 아니거나 출력이 비었을 때)."""
     if spec.version_argv is None:
         return None
-    # 검사 대상 저장소의 파일이 버전 조회에 끼어들지 않게 빈 디렉터리에서 묻는다 (B6)
-    with tempfile.TemporaryDirectory(prefix="agentflow-ver-") as neutral:
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *spec.version_argv, cwd=neutral,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            )  # fmt: skip
-        except OSError:
-            return None
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-            await proc.wait()
-            return None
+    # 검사 대상 저장소의 파일이 버전 조회에 끼어들지 않게 빈 디렉터리에서 묻는다 (B6).
+    # 임시 디렉터리 생성 실패(OSError)나 인자의 NUL 문자(ValueError)도 "버전 모름"이다.
+    # 예외로 새면 나머지 검사와 결과 저장을 건너뛴다 (13회차 B, AC-09.2)
+    try:
+        with tempfile.TemporaryDirectory(prefix="agentflow-ver-") as neutral:
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *spec.version_argv, cwd=neutral,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                )  # fmt: skip
+            except (OSError, ValueError):
+                return None
+            try:
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.wait()
+                return None
+    except OSError:
+        return None
     if proc.returncode != 0:
         return None  # 오류 메시지를 버전으로 저장하지 않는다 (B4)
     lines = out.decode(errors="replace").strip().splitlines()
