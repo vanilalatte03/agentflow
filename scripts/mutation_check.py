@@ -799,12 +799,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "evidence=redact(r.output_tail[-2000:]),",
-        "evidence=r.output_tail[-2000:],",
-        "R10 검사 출력 비밀값 미마스킹",
-    ),
-    (
-        RUNNER,
         "is_fake = impl_result.is_fake or reviews_fake or self._config.workspace is None",
         "is_fake = impl_result.is_fake or reviews_fake",
         "R11 격리 없는 실행을 실제 증거로",

@@ -1273,8 +1273,9 @@ class TaskRunner:
             Finding(
                 severity=Severity.HIGH,
                 description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
-                # DB와 구현 에이전트(외부 CLI)로 가므로 비밀값을 가린다 (10회차 A, CLAUDE.md 6)
-                evidence=redact(r.output_tail[-2000:]),
+                # 비밀값은 피드백 저장과 프롬프트 직전의 _masked()가 가린다 (10회차 A,
+                # 15회차에 마스킹 지점을 출구 하나로 모음)
+                evidence=r.output_tail[-2000:],
             )
             for r in results
             if not r.passed
