@@ -1,0 +1,75 @@
+{
+  "_meta": {
+    "commit_sha": "7c403292b386fbfca47067e29b631ffc95703e6b",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 592197,
+      "cached_input_tokens": 525568,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2958,
+      "reasoning_output_tokens": 485
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 77430,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "7c403292b386fbfca47067e29b631ffc95703e6b",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1065,
+        "description": "AC-07.3. 한 리뷰어의 복사본 사전 지문 계산에서 예외가 나면, 이미 정상 종료한 상대 리뷰의 출력은 로그에만 남고 스키마 검증을 거친 역할별 Review 행이 저장되지 않는다.",
+        "evidence": "1026행의 사전 tree_hash 호출에는 예외 처리 분기가 없다. TaskGroup 예외 분기는 1068행에서 대기 중인 로그를 기록한 뒤 예외를 다시 던진다. 스키마 검증은 1082행, 역할별 Review 저장은 1104행부터 시작하므로 둘 다 건너뛴다. 이 경로는 정적 코드 추적으로 확인했다.",
+        "suggested_test": "A가 유효한 응답을 반환한 뒤 B의 사전 지문 계산에서 예외가 나도록 실행 순서를 고정한다. 태스크가 차단되더라도 A의 역할, SHA, 검증 결과가 Review 행으로 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1266,
+        "description": "AC-09.2. 수정본을 커밋한 뒤 복사본 생성에 실패하면, 보안 보류가 아닌 경로에서도 해당 수정본에 대한 리뷰 A/B와 검증 도구 실행을 모두 건너뛸 수 있다.",
+        "evidence": "1014–1024행은 리뷰어를 호출하지 않고 종료한다. 1267–1278행은 도구를 실행하지 않고 실패 행만 만든다. tests/integration/test_m3_d9_fixes.py:813의 순환 링크 수정본 테스트는 이 경로를 다루며, 830–837행은 차단 상태와 실패 행만 확인한다. 순환 링크로 인한 복사본 준비 실패는 v3의 변조 의심에 따른 보안 보류로 처리되지 않는다.",
+        "suggested_test": "수정 회차에 복사본 생성이 일시적으로 실패하도록 하고, 복구 후 같은 SHA에서 리뷰 A/B와 설정된 모든 검증 도구가 실제로 호출되는지 확인한다. 영구적으로 내보낼 수 없는 수정본의 경우 부분 실행을 완료로 집계하지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 567,
+        "description": "AC-09.1. 리뷰와 자동 검증을 통과한 뒤 통합에 실패해 수정 회차가 열리면, 두 리뷰의 비차단 결함이 다음 구현 프롬프트에서 누락된다.",
+        "evidence": "src/agentflow/domain/gate.py:87에서 비차단 결함을 advisory에 모은다. 자동 검증 실패 경로는 runner.py:545에서 이를 피드백에 포함하지만, 566–570행의 통합 실패 경로는 피드백을 '통합 실패' 한 건으로 교체하고 재시도한다. 1424행은 그 목록만 review_feedback으로 직렬화한다.",
+        "suggested_test": "두 리뷰가 각각 다른 비차단 결함을 포함해 pass를 반환하도록 하고 첫 통합만 실패시킨다. 두 번째 구현 프롬프트의 review_feedback에 통합 실패와 두 결함이 모두 구조화된 항목으로 들어 있는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "tests/integration/test_m3_d9_fixes.py",
+        "line": 586,
+        "description": "AC-07.2. 두 복사본의 동일성을 검사하는 테스트가 바이너리 내용이나 심볼릭 링크 대상의 차이를 놓칠 수 있다. 구현에서 두 입력이 실제로 다르게 제공되는 사례는 확인하지 못했다.",
+        "evidence": "586–592행은 일반 파일을 errors='replace'로 디코딩하고 심볼릭 링크의 대상은 비교하지 않는다. 서로 다른 바이트열이 같은 문자열로 변환되거나 같은 권한의 링크가 다른 대상을 가리켜도 608–610행의 비교를 통과할 수 있다.",
+        "suggested_test": "두 리뷰어가 받은 복사본의 일반 파일은 원본 바이트로 비교하고 링크는 readlink 결과로 비교한다. 바이너리 파일과 상대 심볼릭 링크를 포함한 수정 회차를 검사한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

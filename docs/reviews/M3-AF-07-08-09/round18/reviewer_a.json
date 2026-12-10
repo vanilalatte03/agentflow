@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "commit_sha": "7c403292b386fbfca47067e29b631ffc95703e6b",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 20,
+    "duration_ms": 140710,
+    "estimated_list_cost_usd": 1.2812454,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "7c403292b386fbfca47067e29b631ffc95703e6b",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 417,
+        "description": "When an implementer attempt produces no snapshot (output error with no file changes, snapshot GitError, or a timeout with an unchanged tree), `feedback` is replaced with just the one-line reason and `_save_feedback` overwrites `last_feedback_json`. Example: round N gets changes_requested; round N+1 times out or returns malformed output without touching files. The reviewer and check findings from round N are then permanently lost, and the next implementer prompt (`_implementer_prompt`) only says \"구현 출력 오류: ...\". The unfixed changes are still in the worktree, so the next review will likely find the same defects again, but that costs one retry from the budget. This weakens the intent of AC-09.1 (structured defect feedback reaches the implementer). It is not a strict violation, because the feedback was already delivered once.",
+        "evidence": "runner.py:416-423 — `feedback = [Finding(severity=Severity.HIGH, description=snapshot)]; self._save_feedback(task_id, feedback)`. The earlier `feedback` list is discarded. Transition: states.py:63 RUNNING --IMPLEMENTATION_FAILED--> RETRY_WAIT.",
+        "suggested_test": "Fake scenario: round 1 implementation → review changes_requested (finding X). Round 2 implementer returns malformed JSON and changes no files. Assert that the round 3 implementer prompt's review_feedback contains both X and the output-error finding.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 40,
+        "description": "`ALWAYS_FORBIDDEN` does not include agent CLI settings paths (`.claude/**`, `.mcp.json`, `.codex/**`). Known issue K29 in traceability.md says it is \"blocked by the default allowed paths\", but that does not hold. (1) A snapshot that violates allowed paths still goes through reviews and the full check suite (runner.py:176, 502-506 — by design for AC-09.2). So an implementer-written `.claude/settings.json` gets exported into both reviewer copies, and `claude -p` runs with that copy as cwd. (2) The implementer worktree is reused for the next fix round (repo.py:335-345), so the implementer's own next session also loads it. If project hooks run in `-p` mode, implementer-controlled shell commands could run regardless of the `--tools Read,Edit,...` and no-Bash policy (claude_code.py:52-56), and a SessionStart/UserPromptSubmit hook could also inject extra context into reviewer input. Whether hooks run in `-p` mode is not something I verified directly, and K29 also marks it unverified, so confidence is moderate. `build_argv` (claude_code.py:88-104) does not use `--setting-sources` or a similar restriction either.",
+        "evidence": "repo.py:40-50 ALWAYS_FORBIDDEN list (no .claude/.mcp.json/.codex). runner.py:502-506: path-violating revisions are reviewed and checked before failing at the gate. traceability.md:132 K29: \"기본 허용 경로(빈 목록, 샘플 textkit/**)에서는 막힘\".",
+        "suggested_test": "Implementer FakeAdapter writes `.claude/settings.json` into the worktree → assert it either (a) is absent from the reviewer copy, or (b) causes a hold/rejection before reviews; or add a real_cli test confirming whether hooks execute in `-p` mode.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "tests/integration/test_quality_gate_fixtures.py",
+        "line": 83,
+        "description": "The AC-08.3 test `test_missing_tools_fail_the_gate` depends on a hard-coded `/usr/bin/python3.12` and is skipped in environments without it. Missing-executable cases are covered separately (`test_missing_executable_is_tool_missing` and the m3 fixes tests), but the \"Python exists, tool modules are missing\" case can be silently skipped in CI. It would be more robust to build an empty venv with `python -m venv --without-pip` in tmp_path and use that.",
+        "evidence": "lines 83-85: `bare = \"/usr/bin/python3.12\"; if not Path(bare).exists(): pytest.skip(...)`",
+        "suggested_test": "Create a bare interpreter with `venv.create(tmp_path/'bare', with_pip=False)` and assert all four checks are tool_missing.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 483,
+        "description": "In practice, automated validation (`_validate`) runs while the task is in REVIEWING, and REVIEWS_PASSED/GATE_FAILED transitions are only recorded afterwards in sequence. Observers (the API, recover_orphans) see the REVIEWING state while checks are running, so the state-machine record does not match the actual execution order. Safety is unaffected (IN_FLIGHT includes both), but the audit trail is inaccurate.",
+        "evidence": "runner.py:483 `gate = await self._validate(...)` runs before runner.py:542 `self._move(..., TaskEvent.REVIEWS_PASSED)`.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
