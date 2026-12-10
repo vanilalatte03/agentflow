@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "commit_sha": "dfcbd3995c7ae68214d5a315543ac35d8cb743ec",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 485046,
+      "cached_input_tokens": 399360,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2540,
+      "reasoning_output_tokens": 446
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 68637,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "dfcbd3995c7ae68214d5a315543ac35d8cb743ec",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 413,
+        "description": "AC-09.2 위반. 수정 회차에서 구현 에이전트가 파일을 변경한 뒤 BLOCKED를 반환하면 해당 수정본의 리뷰 A/B와 자동 검증 전체가 생략된다.",
+        "evidence": "395–412행의 보안 보류 조건이 모두 거짓이어도 413–414행에서 즉시 차단한다. 스냅샷 생성은 415행, 리뷰와 검사는 각각 453행과 483행에 있다. tests/e2e/test_vertical_slice.py:313의 기존 테스트는 파일 변경 없이 BLOCKED를 반환하는 최초 호출만 다룬다.",
+        "suggested_test": "첫 회차를 실패시킨 뒤 수정 회차의 구현 어댑터가 허용 경로의 파일을 바꾸고 BLOCKED를 반환하게 한다. 변경된 SHA로 두 리뷰와 구성된 모든 검사가 실행되고 작업에는 차단 사유가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 567,
+        "description": "AC-09.1 위반. 통합 실패로 수정 회차가 열리면 두 리뷰가 보고한 비차단 결함이 다음 구현 에이전트의 구조화된 피드백에서 빠진다.",
+        "evidence": "566–570행은 피드백을 ‘통합 실패’ 한 건으로 교체한다. 검사 실패 경로는 545행에서 decision.advisory를 함께 전달한다. tests/integration/test_m3_cross_review_fixes.py:485의 통합 실패 테스트는 리뷰 결함 없이 재시도 한도를 0으로 두고 저장 문자열만 검사한다.",
+        "suggested_test": "두 리뷰가 각각 다른 비차단 결함을 담아 pass를 반환하고 통합이 한 번 실패하도록 한다. 두 번째 구현 요청의 review_feedback에 통합 실패와 양쪽 리뷰 결함의 구조화된 필드가 모두 있는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "tests/integration/test_m3_cross_review_fixes.py",
+        "line": 542,
+        "description": "AC-07.2의 복사본 독립성 테스트는 정상적인 최초 회차만 검사한다. 수정 회차에서 양쪽 복사본을 비교하고, 각 복사본을 원본 커밋 트리와 직접 대조하는 검사가 빠져 있다.",
+        "evidence": "547–569행은 역할마다 마지막으로 관찰한 해시 하나와 파일명 집합을 저장한다. 현재 설정에서는 최초 회차만 실행하며 해시는 두 복사본끼리만 비교한다. 두 복사본에 동일한 내용 변형이 생겨도 파일명이 유지되면 이 검사를 통과한다. tests/e2e/test_vertical_slice.py:168은 수정 회차의 프롬프트를 검사한다.",
+        "suggested_test": "두 회차에 걸쳐 SHA와 역할별로 프롬프트 및 복사본을 기록한다. 각 복사본의 파일 바이트와 링크 대상을 해당 커밋의 객체와 대조하고, 양쪽 프롬프트에 상대 리뷰 결과의 고유 표식이 없는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

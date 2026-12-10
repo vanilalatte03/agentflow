@@ -1,0 +1,59 @@
+{
+  "_meta": {
+    "commit_sha": "dfcbd3995c7ae68214d5a315543ac35d8cb743ec",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 24,
+    "duration_ms": 242478,
+    "estimated_list_cost_usd": 1.7443536000000002,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "dfcbd3995c7ae68214d5a315543ac35d8cb743ec",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/git/repo.py",
+        "line": 40,
+        "description": "Ruff can be switched off with an ignore file without any detection, so a revision passes the gate wrongly (the wrong-pass class D11 says to fix). Ruff's default respect-gitignore=true skips files listed in `.ignore` and `.gitignore` files at any directory level. The `.ignore` file comes from the `ignore` crate's standard filters and is honoured even outside a git repo, so it also works in the export copy, which has no .git. ALWAYS_FORBIDDEN (repo.py:40-50) blocks ruff.toml, pyproject.toml and similar, but not `.ignore` or `.gitignore`. With an allowed path such as `textkit/**`, the implementer can add `textkit/.ignore` containing `core.py` (or `*.py`). Ruff then never inspects that file. Because other files are still found, ruff exits 0, and a Verification row `check:ruff` = passed is stored (runner.py:1315-1334). The suppression scan only reads added lines in `*.py`/`*.pyi` (repo.py:211-218, suppressions.py), so this file is never flagged as a file-level suppression or listed for the reviewers (runner.py:1443-1449). The project treats `# ruff: noqa` as a gate failure (suppressions.py:19), so this is the same bypass through a different input. Confidence: the `.ignore` behaviour comes from Ruff's documented respect-gitignore option. Whether `.gitignore` alone also works with no git repo depends on Ruff's require_git setting, which I have not confirmed. I did not run this.",
+        "evidence": "ALWAYS_FORBIDDEN has no \"**/.ignore\" or \"**/.gitignore\". added_python_lines diffs only \"*.py\", \"*.pyi\". python_quality_checks runs `ruff check --no-cache .` without `--no-respect-gitignore` (checks.py:249).",
+        "suggested_test": "Fixture: a clean repo plus `pkg/.ignore` containing `core.py`, where core.py has an F401 violation. Assert that ruff in run_checks(python_quality_checks(...)) is not passed, or that the runner fails the gate. The fix can be adding `--no-respect-gitignore` to the canonical ruff argv, or adding `**/.ignore` and `**/.gitignore` to the forbidden list / suppression scan. Add a mutation in mutation_check.py.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1429,
+        "description": "The reviewer prompt has only `commit_sha` and the requirements. It has no base SHA and no diff. Reviewers see a snapshot copy with no .git, so they cannot tell what this revision changed. They cannot see deleted or weakened tests, or non-.py inputs such as `.ignore` or new data files. The suppression scan covers only added .py lines, so these changes reach neither the gate nor the reviewers. This is a structural gap that lets deleting tests (which CLAUDE.md rule 3 forbids) pass unnoticed.",
+        "evidence": "_reviewer_prompt body keys: instruction, task, requirements, commit_sha, (added_suppressions). Task.base_sha exists in the DB but is not passed to the prompt.",
+        "suggested_test": "Pass base_sha and the list of changed/deleted paths (or a diff summary) identically to both reviewers. Test that both reviewers' prompts contain the same list of deleted test files.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1062,
+        "description": "If a non-GitError, non-tamper exception escapes one() (for example DB errors, or a PermissionError from config_in_ancestors, which runs outside the try at repo.py:402), the TaskGroup cancels the other reviewer. Any review that already finished, or any round-1 record, is then not stored as a Review row. On this non-hold path the attempts collected in review_attempts are not marked invalid either, so an attempt can stay 'succeeded' with no Review row. This fails closed (the task is blocked), but the AC-07.3 per-role record is lost.",
+        "evidence": "runner.py:1065-1069 only flushes logs before re-raising. runner.py:460-466 sets only review_failure. _invalidate_reviews runs only on the hold path (runner.py:469-473).",
+        "suggested_test": "Inject RuntimeError into reviewer_b's export. Check that reviewer_a's completed review is stored as a Review row (or its attempt is marked invalid).",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

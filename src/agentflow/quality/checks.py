@@ -246,7 +246,9 @@ def python_quality_checks(python: str, timeout_sec: float = 600.0) -> list[Check
     # 검사마다 새 복사본을 쓰지만, 복사본 밖(같은 OS 사용자 설정 등)의 흔적이 같은 회차의
     # 다른 검사에 닿지 않게 하기 위함이다 (3회차 A, K25).
     return [
-        mod("ruff", "check", "--no-cache", "."),
+        # Ruff는 기본으로 .ignore, .gitignore를 따라 파일을 건너뛴다. 구현 에이전트가 허용 경로에
+        # .ignore 하나를 넣으면 검사를 끌 수 있으므로 따르지 않는다 (17회차 A, D11)
+        mod("ruff", "check", "--no-cache", "--no-respect-gitignore", "."),
         mod("pyright", "."),
         mod("bandit", "-q", "-r", ".", "-x", "./tests"),
         mod("pytest", "-q", "-p", "no:cacheprovider"),

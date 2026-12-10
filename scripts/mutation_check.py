@@ -923,6 +923,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "",
         "R16 무효가 된 리뷰 쌍의 교차 모델 기록 유지",
     ),
+    (
+        CHECKS,
+        '"--no-cache", "--no-respect-gitignore", ".")',
+        '"--no-cache", ".")',
+        "R17 Ruff가 .ignore를 따라 파일을 건너뜀",
+    ),
 ]
 
 
