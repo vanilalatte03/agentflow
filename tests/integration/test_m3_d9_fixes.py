@@ -923,3 +923,129 @@ async def test_check_output_secrets_are_masked_in_saved_feedback(
     assert token not in task.last_feedback_json and "REDACTED" in task.last_feedback_json
     assert len(prompts) == 2 and "검사 실패: lint" in prompts[1]
     assert token not in prompts[1]
+
+
+# ------------------------------------------------------------- 11회차 지적
+@dataclass
+class RealLooking:
+    """is_fake=False를 돌려주는 시험 스텁. 격리 없이 돌면 증거가 실제로 남는지 본다."""
+
+    inner: FakeAdapter
+    name: str = "real-looking"
+    usage: dict[str, Any] | None = None
+
+    async def run(self, request: AgentRequest) -> AgentResult:
+        result = await self.inner.run(request)
+        update: dict[str, Any] = {"is_fake": False, "adapter": self.name}
+        if self.usage is not None:
+            update["usage"] = self.usage
+        return result.model_copy(update=update)
+
+
+async def test_unisolated_run_never_produces_real_evidence(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """11회차 B (AC-08.1, 08.3): 실제 어댑터로 작업 공간 없이(allow_unisolated) 돌면 필수 도구
+    검증을 건너뛰므로, 그 결과는 verified여도 실제 증거로 기록되지 않는다."""
+    seeded = seed(sf)
+    stub = RealLooking(FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]}))
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          allow_unisolated=True)  # fmt: skip
+    await TaskRunner(sf, {IMPL: stub, A: stub, B: stub}, config).run_project(seeded.project_id)
+    assert only_task(sf).status == "verified"
+    with sf() as s:
+        rows = list(s.scalars(select(Verification)))
+    assert rows and all(v.is_fake for v in rows)
+
+
+@pytest.mark.parametrize(
+    ("checks", "message"),
+    [([], "비어 있음"), ([PASSING_CHECK, CheckSpec("e2e", [], 30, version_argv=[PY, "-V"])],
+                       "실행 명령이 빈 검사")],
+)  # fmt: skip
+def test_empty_check_list_or_empty_command_is_refused(
+    sf: sessionmaker[Session], tmp_path: Path, checks: list[CheckSpec], message: str
+) -> None:
+    """11회차 B (AC-08.3, 09.2): 검사가 하나도 없거나 실행 명령이 빈 검사는 설정에서 거절한다.
+    빈 검사 목록은 검사 없이 통과했고, 빈 명령은 실행 중 예외로 나머지 검사를 건너뛰었다."""
+    fake = FakeAdapter({})
+    config = RunnerConfig(checks=checks, workdir=tmp_path, evidence_dir=tmp_path / "e")
+    with pytest.raises(ValueError, match=message):
+        TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+async def test_empty_command_check_fails_without_raising(tmp_path: Path) -> None:
+    """11회차 B (AC-09.2): 실행기 밖에서 빈 명령 검사를 돌려도 예외 없이 실패로 끝나고,
+    뒤 검사는 실행된다."""
+    results = await run_checks(
+        [CheckSpec("e2e", [], 30), CheckSpec("lint", [PY, "-c", "pass"], 30)], tmp_path,
+        tmp_path / "l",
+    )  # fmt: skip
+    assert [(r.name, r.passed) for r in results] == [("e2e", False), ("lint", True)]
+    assert results[0].log_path is not None
+
+
+async def test_reviewer_usage_keeps_only_numbers(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """11회차 B (AC-07.2): 리뷰어 usage는 회차 중에 저장되므로 숫자만 남긴다. CLI 응답이
+    usage에 넣은 문자열은 DB에 들어가지 않는다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    usage = {"input_tokens": 7, "note": "USAGE-MARK-3391", "nested": {"cached": 2, "s": "x"},
+             "flag": True, "items": ["USAGE-MARK-3391"]}  # fmt: skip
+    a = RealLooking(fake, name="fake", usage=usage)
+    a_fake = Tagged(fake)  # 나머지는 Fake 그대로
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          allow_unisolated=True)  # fmt: skip
+    await TaskRunner(sf, {IMPL: a_fake, A: a, B: a_fake}, config).run_project(seeded.project_id)
+    with sf() as s:
+        stored = [x.usage_json for x in s.scalars(select(Attempt)) if x.role == "reviewer_a"]
+    assert stored == [json.dumps({"input_tokens": 7, "nested": {"cached": 2}})]
+
+
+async def test_fake_reviews_make_isolated_evidence_fake(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """ADR-0008 (11회차 대응으로 위치 이동): 작업 공간과 표준 검사 네 개로 돌아도, 리뷰가 Fake면
+    구현이 실제여도 증거는 Fake다. 격리 없는 실행은 항상 Fake라서 이 규칙은 여기서 시험한다."""
+    from test_worktree import seed_sample
+
+    from agentflow.testing.sample_repo import ALLOWED_PATHS
+
+    fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
+    impl = RealLooking(fake)
+    repo = make_sample_repo(tmp_path / "textkit", install_hook=False)
+    config = RunnerConfig(checks=python_quality_checks(PY), workdir=tmp_path,
+                          evidence_dir=tmp_path / "ev", allowed_paths=ALLOWED_PATHS,
+                          workspace=WorktreeManager(repo, tmp_path / "wt"))  # fmt: skip
+    pid = seed_sample(sf, repo)
+    await TaskRunner(sf, {IMPL: impl, A: fake, B: fake}, config).run_project(pid)  # type: ignore[dict-item]
+    assert only_task(sf).status == "verified"
+    with sf() as s:
+        rows = list(s.scalars(select(Verification)))
+    assert {v.check_type for v in rows} >= {"check:ruff", "check:pyright", "check:bandit",
+                                           "check:pytest"}  # fmt: skip
+    # 경로 검사 행은 리뷰 전에 구현 결과만으로 기록하므로 구현의 Fake 여부를 따른다
+    judged = [v for v in rows if v.check_type != "check:allowed_paths"]
+    assert any(v.check_type == "task_verified" for v in judged)
+    assert all(v.is_fake for v in judged)
+
+
+async def test_failed_check_without_exit_code_does_not_pass(
+    sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """11회차 A: 종료 코드를 얻지 못한 실패 결과(도구 없음이 아님)도 게이트를 통과하지 않는다."""
+    import agentflow.orchestration.runner as runner_module
+    from agentflow.quality.checks import CheckResult
+
+    async def no_code(specs: list[CheckSpec], *_a: Any) -> list[CheckResult]:
+        return [CheckResult(specs[0].name, False, None, True, False, 0, "멈춤")]
+
+    monkeypatch.setattr(runner_module, "run_checks", no_code)
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e",
+                          max_fix_retries=0)  # fmt: skip
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status != "verified"
+    assert task.last_feedback_json and "종료 코드 없음" in task.last_feedback_json

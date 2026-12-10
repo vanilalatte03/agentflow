@@ -183,6 +183,21 @@ class _TaskContext:
     requirements: list[dict[str, Any]]
 
 
+def _numbers_only(value: object) -> dict[str, object] | None:
+    """usage에서 숫자 값만 남긴다. 중첩 사전은 따라가고, 문자열과 목록은 버린다."""
+    if not isinstance(value, dict):
+        return None
+    out: dict[str, object] = {}
+    for key, item in value.items():  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(item, bool):
+            continue
+        if isinstance(item, int | float):
+            out[str(key)] = item  # pyright: ignore[reportUnknownArgumentType]
+        elif (nested := _numbers_only(item)) is not None and nested:  # pyright: ignore[reportUnknownArgumentType]
+            out[str(key)] = nested  # pyright: ignore[reportUnknownArgumentType]
+    return out
+
+
 class TaskRunner:
     def __init__(
         self,
@@ -200,6 +215,13 @@ class TaskRunner:
         if real and config.workspace is None and not config.allow_unisolated:
             # 실제 에이전트를 격리 없이(현재 디렉터리에서) 돌리지 않는다 (fail-closed)
             raise ValueError(f"실제 어댑터 {real}는 작업 공간(workspace) 없이 실행할 수 없음")
+        if not config.checks:
+            # 검사 없이 통과시키지 않는다. 검사 루프가 한 번도 돌지 않으면 통과로 끝난다 (11회차 B)
+            raise ValueError("검사 목록이 비어 있음")
+        empty_argv = sorted(c.name for c in config.checks if not c.argv)
+        if empty_argv:
+            # 빈 명령은 실행 단계에서 예외가 되어 나머지 검사와 기록을 건너뛴다 (11회차 B, AC-09.2)
+            raise ValueError(f"실행 명령이 빈 검사: {empty_argv}")
         bad_names = sorted(c.name for c in config.checks if CHECK_NAME_RE.fullmatch(c.name) is None)
         if bad_names:
             # 이름이 로그 파일 이름이 된다. `./ruff`가 `ruff` 로그를 덮지 못하게 한다 (10회차 B)
@@ -440,7 +462,7 @@ class TaskRunner:
                 env_error = review_failure
 
             # 증거가 Fake인지는 구현과 리뷰 중 하나라도 Fake면 Fake다 (ADR-0008).
-            is_fake = impl_result.is_fake or reviews_fake
+            is_fake = impl_result.is_fake or reviews_fake or self._config.workspace is None
             # 리뷰 결과와 관계없이 모든 수정본에 자동 검증 전체를 실행한다 (AC-09.2).
             # 리뷰에서 결함이 나와도 검사 결과를 함께 피드백으로 준다.
             gate = await self._validate(run_id, ctx, sha, is_fake, guard)
@@ -876,11 +898,12 @@ class TaskRunner:
                 else result.error
             )
             a.is_fake = result.is_fake
+            # 외부 출력이므로 숫자만 남기고, 마스킹하고 크기를 제한한다 (AC-05.4).
+            # 리뷰어 usage는 회차 중에 저장되므로 CLI가 넣은 문자열이 새지 않게 한다 (11회차 B)
+            usage = _numbers_only(result.usage) if result.usage else None
             a.usage_json = (
-                bounded(redact(json.dumps(result.usage, ensure_ascii=False)), 8192)
-                if result.usage
-                else None
-            )  # 외부 출력이므로 마스킹하고 크기를 제한한다 (AC-05.4)
+                bounded(redact(json.dumps(usage, ensure_ascii=False)), 8192) if usage else None
+            )
             a.model = result.model
             a.log_path = result.log_path
             s.add(
@@ -1216,6 +1239,13 @@ class TaskRunner:
             return _EnvError(copy_error, failed)
         if any(r.tool_missing for r in results):
             return _EnvError("필수 검사 도구 없음", failed)
+        if not failed and any(not r.passed for r in results):
+            # 종료 코드를 얻지 못한 실패도 통과로 두지 않는다 (11회차 A)
+            failed = [
+                Finding(severity=Severity.HIGH, description=f"검사 실패: {r.name} (종료 코드 없음)")
+                for r in results
+                if not r.passed
+            ]
         return failed or None
 
     def _store_check_results(

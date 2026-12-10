@@ -8,6 +8,10 @@ from agentflow.agents.fake import FakeAdapter
 from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner
 from agentflow.persistence.db import make_engine, make_session_factory
+from agentflow.quality.checks import CheckSpec
+
+# 검사 단계에는 도달하지 않는다. 빈 검사 목록은 설정에서 거절되므로 하나를 둔다 (11회차 B)
+UNREACHED = CheckSpec("pytest", [sys.executable, "-c", "raise SystemExit(0)"], timeout_sec=30)
 
 
 class HangingAdapter:
@@ -24,7 +28,10 @@ async def main(db: str, workdir: str) -> None:
     hang = HangingAdapter()
     idle = FakeAdapter({})
     config = RunnerConfig(
-        checks=[], workdir=Path(workdir), evidence_dir=Path(workdir) / "e", heartbeat_sec=0.2
+        checks=[UNREACHED],
+        workdir=Path(workdir),
+        evidence_dir=Path(workdir) / "e",
+        heartbeat_sec=0.2,
     )
     runner = TaskRunner(
         sf,

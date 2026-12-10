@@ -456,6 +456,7 @@ async def test_failed_integration_does_not_verify(
 # ------------------------------------------------------------ 진행률 산정 로직
 class NonFakeStubAdapter:
     """진행률 계산 로직만 시험하기 위한 테스트 스텁. is_fake=False를 돌려주지만 실제 모델이 아니다.
+    작업 공간 없이 돌리므로 실행기는 그 증거를 Fake로 기록한다 (11회차 B).
 
     이 테스트의 결과는 '실제 에이전트가 동작했다'는 증거가 아니라,
     is_fake=False 증거가 분자에 들어가는 계산 규칙의 증거다.
@@ -474,19 +475,22 @@ class NonFakeStubAdapter:
 async def test_progress_counts_non_fake_and_drops_on_invalidation(
     sf: sessionmaker[Session], tmp_path: Path
 ) -> None:
-    """AC-13.1, AC-13.4."""
+    """AC-13.1, AC-13.4. 11회차 B (AC-08.1, 08.3): 작업 공간 없이 돈 실행의 증거는 구현과
+    리뷰가 실제여도 Fake로 기록된다. 그래서 실제 진행률은 0이고, 같은 계산 규칙(분자 포함,
+    무효화 시 제외)은 Fake 쪽 가중치로 확인한다."""
     tasks = [TaskSpec("T-1", "a", ["R-01"]), TaskSpec("T-2", "b", ["R-02"])]
     seeded = seed(sf, tasks=tasks, reqs=requirement_specs(3))
     await make_runner(sf, tmp_path, NonFakeStubAdapter()).run_project(seeded.project_id)
     with sf() as s:
         p = compute_progress(s, seeded.project_id)
-    assert p.display == "66.6% (2/3)"  # R-03은 작업이 없어 미검증
+    assert p.display == "0.0% (0/3)"  # 격리 없는 실행은 실제 증거가 아니다
+    assert p.fake_verified_weight == 2  # R-03은 작업이 없어 미검증
     assert not p.is_complete
     with sf.begin() as s:
         invalidate_task(s, seeded.task_ids["T-1"], "증거 무효")
     with sf() as s:
         p = compute_progress(s, seeded.project_id)
-    assert p.display == "33.3% (1/3)"
+    assert p.fake_verified_weight == 1 and p.display == "0.0% (0/3)"
 
 
 async def test_cascade_invalidation_drops_progress(
@@ -501,12 +505,14 @@ async def test_cascade_invalidation_drops_progress(
     seeded = seed(sf, tasks=tasks, reqs=requirement_specs(3))
     await make_runner(sf, tmp_path, NonFakeStubAdapter()).run_project(seeded.project_id)
     with sf() as s:
-        assert compute_progress(s, seeded.project_id).display == "100.0% (3/3)"
+        p = compute_progress(s, seeded.project_id)
+    # 격리 없는 실행의 증거는 Fake다 (11회차 B). 계산 규칙은 Fake 쪽 가중치로 본다
+    assert (p.display, p.fake_verified_weight) == ("0.0% (0/3)", 3)
     with sf.begin() as s:
         invalidate_task(s, seeded.task_ids["T-1"], "루트 증거 무효")
     with sf() as s:
         p = compute_progress(s, seeded.project_id)
-    assert p.display == "0.0% (0/3)"
+    assert (p.display, p.fake_verified_weight) == ("0.0% (0/3)", 0)
 
 
 async def test_fake_reviews_make_evidence_fake_even_with_real_implementer(

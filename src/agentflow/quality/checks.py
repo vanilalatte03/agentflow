@@ -79,6 +79,13 @@ def _write_log(log_dir: Path, name: str, text: str) -> str | None:
 
 async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> CheckResult:
     started = time.monotonic()
+    if not spec.argv:
+        # 실행기 밖에서 불려도 예외로 나머지 검사를 건너뛰지 않는다 (11회차 B)
+        text = "실행 명령이 비어 있음"
+        log_path = (
+            await asyncio.to_thread(_write_log, log_dir, spec.name, text) if log_dir else None
+        )
+        return CheckResult(spec.name, False, None, False, True, 0, text, log_path)
     try:
         proc = await asyncio.create_subprocess_exec(
             *spec.argv,

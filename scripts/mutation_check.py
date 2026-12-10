@@ -123,8 +123,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            is_fake = impl_result.is_fake or reviews_fake\n",
-        "            is_fake = impl_result.is_fake\n",
+        "is_fake = impl_result.is_fake or reviews_fake or self._config",
+        "is_fake = impl_result.is_fake or self._config",
         "리뷰 Fake 여부 무시",
     ),
     # v2 리뷰 1회차 수정 사항
@@ -798,6 +798,42 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "evidence=redact(r.output_tail[-2000:]),",
         "evidence=r.output_tail[-2000:],",
         "R10 검사 출력 비밀값 미마스킹",
+    ),
+    (
+        RUNNER,
+        "is_fake = impl_result.is_fake or reviews_fake or self._config.workspace is None",
+        "is_fake = impl_result.is_fake or reviews_fake",
+        "R11 격리 없는 실행을 실제 증거로",
+    ),
+    (
+        RUNNER,
+        "        if not config.checks:",
+        "        if False:",
+        "R11 빈 검사 목록 허용",
+    ),
+    (
+        RUNNER,
+        "        if empty_argv:",
+        "        if False:",
+        "R11 빈 명령 검사 허용",
+    ),
+    (
+        CHECKS,
+        '        text = "실행 명령이 비어 있음"',
+        "        raise IndexError",
+        "R11 빈 명령 예외 전파",
+    ),
+    (
+        RUNNER,
+        "usage = _numbers_only(result.usage) if result.usage else None",
+        "usage = result.usage or None",
+        "R11 usage 문자열 저장",
+    ),
+    (
+        RUNNER,
+        "        if not failed and any(not r.passed for r in results):",
+        "        if False:",
+        "R11 종료 코드 없는 실패를 통과로",
     ),
 ]
 

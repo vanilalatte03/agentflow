@@ -28,7 +28,7 @@ from agentflow.persistence.db import schema_version
 from agentflow.persistence.schema import Base, Baseline, Task
 from agentflow.testing.factories import create_project_unchecked
 from agentflow.testing.sample_repo import make_sample_repo
-from conftest import requirement_specs, seed
+from conftest import PASSING_CHECK, requirement_specs, seed
 
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false
 # pyright: reportUnknownArgumentType=false
@@ -119,7 +119,7 @@ async def test_run_task_on_task_that_left_ready_returns_quietly(
     chain = [TaskSpec("T-1", "a", ["R-01"]), TaskSpec("T-2", "b", ["R-02"], depends_on=["T-1"])]
     seeded = seed(sf, tasks=chain, reqs=requirement_specs(2))
     fake = FakeAdapter({})
-    config = RunnerConfig(checks=[], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
     roles = {AgentRole.IMPLEMENTER: fake, AgentRole.REVIEWER_A: fake, AgentRole.REVIEWER_B: fake}
     runner = TaskRunner(sf, roles, config)
     run_id = runner.start_run(seeded.project_id)
