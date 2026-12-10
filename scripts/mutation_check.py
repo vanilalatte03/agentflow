@@ -917,6 +917,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "        return None if text is None else bounded(text, FINDING_TEXT_LIMIT)",
         "R15 리뷰 결함 문구의 비밀값 마스킹 누락",
     ),
+    (
+        RUNNER,
+        '                payload["cross_model"] = False\n',
+        "",
+        "R16 무효가 된 리뷰 쌍의 교차 모델 기록 유지",
+    ),
 ]
 
 

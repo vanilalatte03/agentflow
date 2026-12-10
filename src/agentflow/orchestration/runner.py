@@ -625,6 +625,21 @@ class TaskRunner:
             for r in rows:
                 r.valid, r.invalid_reason = False, reason
                 _mark_attempt_invalid(s, r.attempt_id, reason)
+            # 무효가 된 리뷰 쌍으로는 교차 리뷰가 수행된 것이 아니다. 이 수정본의 교차 모델
+            # 기록도 거둬들이고 원래 판정은 따로 남긴다 (16회차 B, AC-07.5, D11)
+            events = s.scalars(
+                select(Event).where(
+                    Event.task_id == task_id, Event.event_type == "reviews_recorded"
+                )
+            ).all()
+            for ev in events:
+                payload = json.loads(ev.payload_json)
+                if payload.get("sha") != sha or not payload.get("cross_model"):
+                    continue
+                payload["cross_model_before_invalidation"] = True
+                payload["cross_model"] = False
+                payload["cross_model_basis"] = "reviews_invalidated"
+                ev.payload_json = json.dumps(payload, ensure_ascii=False)
 
     def _integrity(self, wt: Worktree | None) -> str | None:
         if self._config.workspace is None or wt is None:

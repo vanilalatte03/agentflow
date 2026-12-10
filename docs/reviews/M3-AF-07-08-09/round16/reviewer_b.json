@@ -1,0 +1,75 @@
+{
+  "_meta": {
+    "commit_sha": "46b71a402d0213d6122fa443cd907540d189f1f9",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 530690,
+      "cached_input_tokens": 457216,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 3487,
+      "reasoning_output_tokens": 812
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 87783,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "46b71a402d0213d6122fa443cd907540d189f1f9",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.2",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 413,
+        "description": "수정 에이전트가 파일을 변경한 뒤 환경 차단을 보고하면, 변경된 수정본에 대해 리뷰 A/B와 자동 검증 전체를 건너뛴다.",
+        "evidence": "변조 검사 직후 413–414행이 BLOCKED 결과를 받으면 즉시 반환한다. 스냅샷 생성은 415행, 리뷰는 453행, 자동 검증은 483행에 있어 모두 실행되지 않는다. Claude 어댑터는 실행을 시작한 CLI의 실패 응답도 BLOCKED로 분류할 수 있다(src/agentflow/agents/claude_code.py:193–207). 이 경로는 hold 없이 차단되므로 v3 보안 보류 예외가 적용되지 않는다.",
+        "suggested_test": "첫 회차에서 수정 요청을 발생시킨 뒤, 두 번째 구현 호출이 추적 파일을 수정하고 BLOCKED를 반환하게 한다. 변경된 SHA로 리뷰 A/B와 설정된 검사 전체가 실행되고, 환경 차단 사유도 기록되는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-09.1",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 566,
+        "description": "리뷰와 자동 검증을 통과한 뒤 통합 실패로 수정 회차가 열리면, 다음 구현 에이전트 입력에서 두 리뷰의 비차단 결함이 빠진다.",
+        "evidence": "src/agentflow/domain/gate.py:87은 비차단 결함을 advisory에 모은다. runner.py:543–546은 자동 검증 실패 시 advisory를 피드백에 포함하지만, 566–570행은 통합 실패만 담은 목록을 저장하고 재시도한다. tests/integration/test_m3_cross_review_fixes.py:485–497은 결함이 없는 리뷰와 재시도 한도 0으로 통합 실패 메시지의 저장만 확인한다.",
+        "suggested_test": "두 리뷰가 각각 식별 가능한 low 또는 medium 결함을 첨부해 통과하고, 통합이 첫 시도에서만 실패하도록 구성한다. 두 번째 구현 요청의 review_feedback에 두 리뷰 결함과 통합 실패가 모두 구조화되어 있는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AC-07.5",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1118,
+        "description": "리뷰 쌍이 보안 보류로 무효화된 뒤에도 해당 회차의 교차 모델 수행 기록은 true로 남을 수 있다.",
+        "evidence": "1118–1144행은 스키마와 신원이 유효한 결과로 교차 모델 여부를 확정한다. 이어 467–473행의 회차 종료 검사에서 공유 작업 공간 변경을 발견하면 리뷰를 무효화한다. 614–627행은 Review와 Attempt만 갱신하므로 reviews_recorded의 교차 모델 기록은 그대로 남는다. 유효한 리뷰 쌍이 있어야 교차 리뷰가 수행된 것으로 보는 1121–1124행의 판정과 어긋난다. 별도의 실제 실행 기록은 docs/evidence/m3/real-run-20261209T162440Z/summary.json:228–231, 243–248, 290–295에서 확인했다.",
+        "suggested_test": "다른 어댑터의 두 리뷰가 유효한 출력을 반환하고, 회차 종료 검사에서 작업 공간 변경을 감지하도록 구성한다. 두 리뷰의 무효 상태와 해당 회차의 최종 교차 모델 기록이 일치하는지 검증한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AC-07.2",
+        "file": "tests/integration/test_m3_d9_fixes.py",
+        "line": 586,
+        "description": "독립 입력 테스트의 복사본 비교가 심볼릭 링크 대상과 바이너리 파일의 원본 바이트 차이를 검출하지 못한다.",
+        "evidence": "586–592행은 심볼릭 링크의 파일 모드만 기록하고 일반 파일은 오류 문자를 치환해 텍스트로 읽는다. 따라서 링크 대상만 다르거나 서로 다른 바이트열이 같은 문자열로 치환돼도 608–610행의 동등성 검사가 통과할 수 있다. 구현은 src/agentflow/orchestration/runner.py:982–1014에서 공통 프롬프트와 같은 SHA를 사용한다. 실제 입력이 달라지는 경로는 확인하지 못했다.",
+        "suggested_test": "수정 회차 fixture에 내부 심볼릭 링크와 바이너리 파일을 넣고, 두 복사본의 상대 경로별 파일 모드, 링크 대상, 원본 바이트를 비교한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
