@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import shutil
 import subprocess  # nosec B404  (고정 인자 배열로만 실행)
 import uuid
@@ -142,8 +143,17 @@ class RunnerConfig:
             "allowed_paths": self.allowed_paths,
             "required_checks": self.required_checks,
             "allow_reduced_checks": self.allow_reduced_checks,
+            "allow_unisolated": self.allow_unisolated,
             "check_versions": {c.name: c.version_argv for c in self.checks},
         }
+
+
+@dataclass(frozen=True)
+class _EnvError:
+    """검사 환경 오류 (도구 없음, 복사본 준비 실패). 그 회차에 찾은 검사 결함도 함께 담는다."""
+
+    reason: str
+    findings: list[Finding]
 
 
 @dataclass(frozen=True)
@@ -382,8 +392,12 @@ class TaskRunner:
             # 스냅샷 커밋이 refs를 바꿨으므로 기준 지문은 여기서 새로 잡는다 (M3 교차 리뷰 A1).
             try:
                 guard = self._tamper_guard(wt)
-            except Exception as exc:  # 감시 기준을 못 잡으면 리뷰를 시작하지 않는다 (7회차 A)
-                return self._block(run_id, task_id, f"감시 기준 준비 실패: {type(exc).__name__}")
+            except Exception as exc:
+                # 감시 기준을 못 잡으면 변조 여부를 알 수 없다. 감시 실패를 변조로 보는
+                # 원칙(6회차)에 따라 보안 보류로 멈추고 git을 더 부르지 않는다.
+                # AC-09.2 v3 예외에 해당한다 (9회차 B)
+                reason = f"감시 기준 준비 실패 {type(exc).__name__} (변조 의심, 보안)"
+                return self._block(run_id, task_id, reason, hold=True)
             review_failure: str | None = None
             hold = False
             review_attempts: list[int] = []
@@ -430,16 +444,27 @@ class TaskRunner:
             if reason is not None:
                 self._invalidate_reviews(ctx.task_id, sha, reason, review_attempts)
                 return self._block(run_id, task_id, reason, hold=True)
-            gate_findings = gate if isinstance(gate, list) else []
+            gate_findings = (
+                gate
+                if isinstance(gate, list)
+                else gate.findings
+                if isinstance(gate, _EnvError)
+                else []
+            )
             gate_findings += self._record_suppressions(ctx, sha, is_fake, supp)
-            if env_error is not None or isinstance(gate, str):
+            if env_error is not None or isinstance(gate, _EnvError):
                 # 환경 문제로 멈추더라도 이 회차의 결함은 저장한다. 사람이 차단을 풀고 다시
                 # 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 8회차 B)
                 pending = [*decision.feedback, *gate_findings]
                 if pending:
                     self._save_feedback(task_id, pending)
                 # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
-                reason = env_error if env_error is not None else str(gate)
+                if env_error is not None:
+                    reason = env_error
+                elif isinstance(gate, _EnvError):
+                    reason = gate.reason
+                else:
+                    reason = "검사 환경 오류"  # 조건상 도달하지 않는다
                 return self._block(run_id, task_id, reason)
             if not decision.passed:
                 feedback = [*decision.feedback, *gate_findings]
@@ -1122,8 +1147,9 @@ class TaskRunner:
         sha: str,
         is_fake: bool,
         guard: Callable[[], str | None] = lambda: None,
-    ) -> list[Finding] | str | _Hold | None:
-        """None = 통과, list = 실패 결함, str = 검사 환경 오류 사유 (도구 없음, 복사본 준비 실패).
+    ) -> list[Finding] | _EnvError | _Hold | None:
+        """None = 통과, list = 실패 결함, _EnvError = 검사 환경 오류(사유와 함께 찾은 결함),
+        _Hold = 보안 보류.
 
         작업 공간이 있으면 검사마다 스냅샷 SHA를 새로 풀어 낸 복사본에서 실행한다.
         pytest는 구현 코드를 실행하므로, 같은 복사본을 쓰면 그 코드가 설정 파일을 고쳐
@@ -1161,21 +1187,22 @@ class TaskRunner:
                 if cwd is not None:
                     await asyncio.to_thread(shutil.rmtree, cwd, True)
         self._store_check_results(ctx, sha, is_fake, results)
-        if copy_error is not None:
-            return copy_error
-        if any(r.tool_missing for r in results):
-            return "필수 검사 도구 없음"
-        failed = [r for r in results if not r.passed]
-        if not failed:
-            return None
-        return [
+        # 환경 문제로 멈추더라도, 정상적으로 실행되어 실패한 검사의 결함은 함께 돌려준다.
+        # 차단을 풀고 다시 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 9회차 B)
+        failed = [
             Finding(
                 severity=Severity.HIGH,
                 description=f"검사 실패: {r.name} (exit={r.exit_code}, timeout={r.timed_out})",
                 evidence=r.output_tail[-2000:],
             )
-            for r in failed
+            for r in results
+            if not r.passed and not r.tool_missing and r.exit_code is not None
         ]
+        if copy_error is not None:
+            return _EnvError(copy_error, failed)
+        if any(r.tool_missing for r in results):
+            return _EnvError("필수 검사 도구 없음", failed)
+        return failed or None
 
     def _store_check_results(
         self, ctx: _TaskContext, sha: str, is_fake: bool, results: Sequence[CheckResult]
@@ -1326,8 +1353,11 @@ def _check_interpreter(python: str, workspace: WorktreeManager) -> None:
     if not path.is_absolute():
         raise ValueError(f"표준 검사의 인터프리터는 절대 경로여야 함: {python}")
     resolved = path.resolve()
+    # 링크를 따라간 경로뿐 아니라 원래 경로도 본다. 가상환경의 python은 보통 시스템 python을
+    # 가리키는 링크지만, 모듈은 원래 경로 옆의 가상환경에서 찾는다 (9회차 A)
+    absolute = Path(os.path.abspath(path))
     for area in (workspace.repo, workspace.root, workspace.export_root):
-        if resolved.is_relative_to(area):
+        if resolved.is_relative_to(area) or absolute.is_relative_to(area):
             raise ValueError(f"표준 검사의 인터프리터가 작업 공간 안에 있음: {python}")
     probe = subprocess.run(  # noqa: S603  # nosec B603  (고정 인자 배열)
         [python, "-I", "-c", "import sys; print(sys.implementation.name)"],

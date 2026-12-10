@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "81e94e86331fea2055d32aaec9d458e9e38d5db6",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 26,
+    "duration_ms": 205512,
+    "estimated_list_cost_usd": 1.5724108,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "81e94e86331fea2055d32aaec9d458e9e38d5db6",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1328,
+        "description": "_check_interpreter resolves the interpreter path with `path.resolve()` and then checks that the resolved path is outside workspace.repo, root and export_root. A venv interpreter such as `<repo>/.venv/bin/python` or `<workspace.root>/<wt>/.venv/bin/python` is normally a symlink to a system Python like /usr/bin/python3.12, so the resolved path passes. Python still uses that venv's site-packages, because pyvenv.cfg is found next to the original path. The function's stated intent (docstring lines 1319-1324) is to keep tool code out of anything the implementer can write, and this defeats it: an implementer could plant a fake pytest, ruff, pyright or bandit module in a venv's site-packages (which git ignores, so the allowed_paths check never sees it) and get exit 0. Exploiting it requires an operator to point the interpreter at a venv inside the workspace, so it is not a blocker. I have not run this.",
+        "evidence": "runner.py:1325-1331: `resolved = path.resolve()` then `if resolved.is_relative_to(area): raise`. The unresolved path (and its venv prefix) is never checked.",
+        "suggested_test": "Make a venv under workspace.root (or repo) whose bin/python is a symlink to the system Python. Check that a TaskRunner constructed with python_quality_checks(<that path>) raises ValueError. Also check against the unresolved path and its parent directories.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-07",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 915,
+        "description": "AC-07.4 change detection uses as its baseline a tree_hash taken after export and before the reviewer call. Export ends at the end of `_export_async` (line 900), and the baseline hash is computed in a separate thread (line 915). Until then the copy sits in the shared export_root under a guessable directory name. In round 2 (a reviewer retry) the other reviewer is already running, and any process running as the same OS user that writes into this copy in that window ends up inside the baseline, so the change is never detected. The reviewer would then review content other than the snapshot, which conflicts with the AC-07.2 v4 independence standard that both reviewers receive the same snapshot unchanged. Both reviewers currently run read-only (Codex `--sandbox read-only`, Claude `Read,Glob,Grep` plus plan mode), and same-user isolation is K23's scope, so this is medium. A simple fix: inside export, compute the tree_hash right after writing and return it, or compare the baseline against a hash computed from the git tree.",
+        "evidence": "runner.py:900 `copy_dir = await self._export_async(sha)` → 915 `before = await asyncio.to_thread(tree_hash, copy_dir)`. repo.py:401 copy name is `{sha[:12]}-{uuid8}` under the shared export_root.",
+        "suggested_test": "Stub `_export_async` so that it adds a file to the copy right after returning, before the hash is taken. Check that the review is still recorded as invalid with the AC-07.4 reason.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/git/repo.py",
+        "line": 466,
+        "description": "The export symlink check resolves `(target.parent / link).resolve()` lexically at write time, while links that come later in the entry order do not exist yet. Example: write `q/b -> d/../..` first. At that moment q/d does not exist, so the target resolves to dest and the link is accepted. Then write `q/d -> ..`, which resolves to dest and is also accepted. At real path-resolution time q/b → (q/d = dest)/../.. = the parent of export_root, which escapes the copy. Static tools or pytest collection that follow symlinks could then read files outside the copy, for example other copies or evidence. I have not run this; the conclusion is from code reasoning about realpath behaviour for non-existent components in Python 3.12.",
+        "evidence": "repo.py:464-470 checks with `.resolve()` per entry in ls-tree order. Nothing re-verifies after all entries are written.",
+        "suggested_test": "Commit a tree containing `q/b -> d/../..` and `q/d -> ..` and run export. Check that it either raises GitError or that every symlink resolves inside dest after all entries are written.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 196,
+        "description": "The required-check floor (pytest, ruff, pyright, bandit), the version-command requirement and the standard-command check all apply only when `config.workspace is not None`. With `allow_unisolated=True`, a real (non-fake) adapter can run with `checks=[CheckSpec('x', ['true'])]` and reach VERIFIED with is_fake=False evidence. The allow_reduced_checks guard at line 193 does not cover this path. Also, `RunnerConfig.snapshot()` (lines 136-146) does not record allow_unisolated, so the run config does not show that the floor was bypassed. The flag is documented as test-stub only, hence medium.",
+        "evidence": "runner.py:184 lets a real adapter through when allow_unisolated is set. Lines 196-219 run only under `if config.workspace is not None:`. snapshot() has no allow_unisolated key.",
+        "suggested_test": "Construct a TaskRunner with an adapter that has no is_fake_adapter attribute, allow_unisolated=True and one `true` check. Check that it raises ValueError, or that the run config records allow_unisolated and the result cannot become verified.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 363,
+        "description": "When a snapshot fails (disallowed path, no changes, output format error), `feedback` is replaced with that single message. The unresolved review and check findings from the previous round are therefore not passed to the next implementer call. Reviews run again, so this cannot produce a wrong pass, but it can waste retry budget (AC-09.3).",
+        "evidence": "runner.py:363 `feedback = [Finding(severity=Severity.HIGH, description=snapshot)]` then `_save_feedback` overwrites last_feedback_json.",
+        "suggested_test": "Run changes_requested (finding X), then a retry that touches a disallowed path, then another retry. Check that the implementer prompt on the third call contains both X and the path finding.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 110,
+        "description": "If writing a check log fails (OSError), the result is passed=False but tool_missing=False. `_validate` then treats it as an ordinary check failure: the implementer receives 'check failed' feedback and a retry is used up. This is an environment problem (no evidence could be written), so it would fit better on the blocked/environment-error path, like a missing tool.",
+        "evidence": "checks.py:110 `passed = ... and (log_dir is None or log_path is not None)`; runner.py:1168-1178 turns all non-passed results into implementer findings.",
+        "suggested_test": "Make the log_dir unwritable and check that the task goes to blocked with an environment reason, without consuming retry_count.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

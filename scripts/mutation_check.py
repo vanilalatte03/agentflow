@@ -385,8 +385,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (GATE, "            if not review.findings:", "            if False:", "B7 빈 수정 요청 통과"),
     (
         RUNNER,
-        "            if env_error is not None or isinstance(gate, str):",
-        "            if isinstance(gate, str):",
+        "            if env_error is not None or isinstance(gate, _EnvError):",
+        "            if isinstance(gate, _EnvError):",
         "B8 리뷰어 차단 무시",
     ),
     (
@@ -693,8 +693,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            except Exception as exc:  # 감시 기준을",
-        "            except ZeroDivisionError as exc:  # 감시 기준을",
+        "            except Exception as exc:\n                # 감시 기준을 못 잡으면",
+        "            except ZeroDivisionError as exc:\n                # 감시 기준을 못 잡으면",
         "R7 감시 기준 오류로 죽음",
     ),
     # M3 교차 모델 리뷰 8회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round8)
@@ -724,6 +724,32 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            os.killpg(proc.pid, signal.SIGKILL)",
         "        pass",
         "R8 취소된 검사 프로세스 방치",
+    ),
+    # M3 교차 모델 리뷰 9회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round9)
+    (
+        RUNNER,
+        '(변조 의심, 보안)"\n'
+        "                return self._block(run_id, task_id, reason, hold=True)",
+        '(변조 의심, 보안)"\n                return self._block(run_id, task_id, reason)',
+        "R9 감시 기준 실패를 일반 차단으로",
+    ),
+    (
+        RUNNER,
+        "            if not r.passed and not r.tool_missing and r.exit_code is not None",
+        "            if False",
+        "R9 환경 오류 시 검사 결함 유실",
+    ),
+    (
+        REPO,
+        'if mode == "120000" and not Path(os.path.realpath(dest / rel)).is_relative_to(root):',
+        "if False:",
+        "R9 링크 조합 탈출 허용",
+    ),
+    (
+        RUNNER,
+        "if resolved.is_relative_to(area) or absolute.is_relative_to(area):",
+        "if resolved.is_relative_to(area):",
+        "R9 가상환경 링크 인터프리터 허용",
     ),
 ]
 

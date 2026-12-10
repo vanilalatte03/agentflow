@@ -606,7 +606,8 @@ async def test_reviewer_copies_in_fix_round_hold_nothing_from_earlier_reviews(
 async def test_guard_baseline_failure_blocks_instead_of_crashing(
     sf: sessionmaker[Session], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """7회차 A: 리뷰 전 감시 기준을 못 잡으면(git 오류 등) 실행 루프가 죽지 않고 차단한다."""
+    """7회차 A, 9회차 B: 리뷰 전 감시 기준을 못 잡으면(git 오류 등) 실행 루프가 죽지 않고,
+    변조 여부를 알 수 없으므로 보안 보류한다 (AC-09.2 v3 예외)."""
     fake = FakeAdapter({IMPL: [writes(GOOD_IMPL)], A: [review()], B: [review()]})
     runner, pid, _ = ws_runner(sf, tmp_path, {IMPL: fake, A: fake, B: fake})
 
@@ -618,6 +619,7 @@ async def test_guard_baseline_failure_blocks_instead_of_crashing(
     task = only_task(sf)
     assert task.status == "blocked" and task.blocked_reason
     assert "감시 기준 준비 실패" in task.blocked_reason
+    assert task.hold_reason and "변조 의심" in task.hold_reason
     assert fake.calls(A) == 0
 
 
@@ -707,3 +709,62 @@ async def test_cancelled_check_kills_its_process_group(tmp_path: Path) -> None:
     stat = Path(f"/proc/{pid}/stat")
     # 컨테이너의 PID 1이 거두지 않으면 좀비(Z)로 남을 수 있다. 실행 중(R, S)이면 안 된다
     assert not stat.exists() or stat.read_text().split()[2] == "Z"
+
+
+# ------------------------------------------------------------- 9회차 지적
+async def test_check_findings_survive_a_missing_tool_in_the_same_round(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """9회차 B (AC-09.1): 도구 누락과 다른 검사의 코드 결함이 같은 회차에 나와도, 그 결함은
+    저장되어 차단을 풀고 다시 실행할 때 구현 에이전트가 받는다."""
+    seeded = seed(sf)
+    fake = FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+    failing = CheckSpec("lint", [PY, "-c", "print('DELTA-4471'); raise SystemExit(1)"], 30)
+    ghost = CheckSpec("ghost", [PY, "-m", "agentflow_no_such_tool_xyz"], 30)
+    config = RunnerConfig(checks=[failing, ghost], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    await TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config).run_project(seeded.project_id)
+    task = only_task(sf)
+    assert task.status == "blocked" and task.blocked_reason == "필수 검사 도구 없음"
+    assert task.last_feedback_json and "검사 실패: lint" in task.last_feedback_json
+    assert "DELTA-4471" in task.last_feedback_json
+
+
+def test_symlink_pair_cannot_escape_the_copy_together(tmp_path: Path) -> None:
+    """9회차 A: 하나씩은 안을 가리키지만 함께 쓰면 밖을 가리키는 링크 조합을 거절한다."""
+    repo = tmp_path / "r"
+    (repo / "q").mkdir(parents=True)
+    (repo / "a.txt").write_text("x\n")
+    (repo / "q" / "b").symlink_to("d/../..")  # 쓰는 시점에는 q/d가 없어 안을 가리킨다
+    (repo / "q" / "d").symlink_to("..")
+    run_git(["init", "-q", "-b", "main"], repo)
+    run_git(["add", "-A"], repo)
+    run_git(["-c", "user.name=o", "-c", "user.email=o@x", "commit", "-q", "-m", "l"], repo)
+    sha = run_git(["rev-parse", "HEAD"], repo).strip()
+    manager = WorktreeManager(repo, tmp_path / "wt")
+    with pytest.raises(GitError, match="링크"):
+        manager.export(sha)
+
+
+def test_venv_interpreter_inside_the_workspace_is_refused(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """9회차 A: 가상환경의 python은 시스템 python을 가리키는 링크라도, 가상환경이 작업 공간
+    안에 있으면 받지 않는다. 그 가상환경의 site-packages는 구현 에이전트가 바꿀 수 있다."""
+    repo = make_sample_repo(tmp_path / "textkit", install_hook=False)
+    venv = repo / ".venv"
+    subprocess.run([PY, "-m", "venv", "--without-pip", str(venv)], check=True)  # noqa: S603
+    python = venv / "bin" / "python"
+    assert python.resolve() != python.absolute()  # 링크다
+    fake = FakeAdapter({})
+    config = RunnerConfig(checks=python_quality_checks(str(python)), workdir=tmp_path,
+                          evidence_dir=tmp_path / "e",
+                          workspace=WorktreeManager(repo, tmp_path / "wt"))  # fmt: skip
+    with pytest.raises(ValueError, match="작업 공간 안"):
+        TaskRunner(sf, {IMPL: fake, A: fake, B: fake}, config)
+
+
+def test_allow_unisolated_is_recorded_in_run_config(tmp_path: Path) -> None:
+    """9회차 A: 격리 없이 돈 실행인지가 실행 설정 기록에 남는다."""
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path,
+                          allow_unisolated=True)  # fmt: skip
+    assert config.snapshot()["allow_unisolated"] is True

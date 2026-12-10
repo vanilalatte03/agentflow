@@ -420,6 +420,13 @@ class WorktreeManager:
                 body = raw[header_end + 1 : header_end + 1 + size]
                 pos = header_end + 1 + size + 1
                 _write_entry(dest, rel, mode, body, oid)
+            # 링크는 쓰는 순간에만 확인하면, 나중에 쓴 링크와 엮여 밖을 가리킬 수 있다
+            # (예: q/b -> d/../.. 를 먼저, q/d -> .. 를 나중에). 다 쓴 뒤 실제 경로로 다시 본다
+            # (9회차 A)
+            root = dest.resolve()
+            for mode, _oid, rel in entries:
+                if mode == "120000" and not Path(os.path.realpath(dest / rel)).is_relative_to(root):
+                    raise GitError(f"복사본 밖을 가리키는 심볼릭 링크 조합: {rel}")
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as exc:
             raise GitError(f"스냅샷 {sha[:12]} 내보내기 실패: {exc}") from exc
         return dest

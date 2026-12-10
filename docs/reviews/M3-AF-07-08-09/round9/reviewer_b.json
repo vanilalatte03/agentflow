@@ -1,0 +1,65 @@
+{
+  "_meta": {
+    "commit_sha": "81e94e86331fea2055d32aaec9d458e9e38d5db6",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 386439,
+      "cached_input_tokens": 324864,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2531,
+      "reasoning_output_tokens": 369
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 75735,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "81e94e86331fea2055d32aaec9d458e9e38d5db6",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 386,
+        "description": "AC-09.2. 수정본의 SHA를 기록한 뒤 감시 기준 준비에 실패하면 일반 blocked로 종료하고 리뷰 A/B와 자동 검증 전체를 건너뛴다. 변조 의심에 따른 보안 보류가 아닌 경로에서도 수정본의 재검증이 누락된다.",
+        "evidence": "runner.py:370–386에서 SHA와 SNAPSHOT_CREATED를 기록한 뒤 _tamper_guard 예외를 일반 _block으로 처리한다. 리뷰는 392행, 자동 검증은 422행부터 실행된다. tests/integration/test_m3_d9_fixes.py:606–621은 GitError를 주입하고 리뷰 A 호출이 0회인 상태를 기대한다.",
+        "suggested_test": "첫 회차에서 수정 요청을 받고 새 SHA를 만든 뒤, 감시 기준 준비가 수정 회차에서 한 번만 실패하도록 한다. 복구 후 새 SHA에 두 리뷰와 설정된 검사 전부의 결과가 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1166,
+        "description": "AC-09.1. 필수 도구 미설치와 다른 검사의 코드 결함이 같은 회차에서 발생하면, 코드 결함이 구조화된 피드백에서 빠진다. 도구를 설치하고 차단을 해제해도 구현 에이전트는 이미 발견한 검사 결함을 다음 입력에서 받지 못한다.",
+        "evidence": "runner.py:1163–1177은 검사 결과를 저장한 뒤 도구 누락이 하나라도 있으면 결함 목록을 만들기 전에 사유 문자열을 반환한다. 433–440행은 문자열을 받은 경우 검사 결함 목록을 비우고 리뷰 피드백만 저장한다. tests/integration/test_m3_d9_fixes.py:651–666은 도구 누락과 리뷰 결함을 함께 검사하지만, 별도로 실행되어 실패한 검사 결과의 전달은 확인하지 않는다.",
+        "suggested_test": "도구 하나는 미설치 상태로 두고 다른 검사는 코드 결함으로 실패시킨다. 게이트가 차단되는지 확인한 뒤 도구를 복구하고 실행을 재개해, 다음 구현 프롬프트의 review_feedback에 코드 결함의 검사 이름과 종료 코드가 포함되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-07",
+        "file": "tests/integration/test_m3_d9_fixes.py",
+        "line": 580,
+        "description": "AC-07.2. 수정 회차의 작업 공간 비교 테스트는 일반 파일을 디코딩한 문자열만 비교한다. 두 리뷰어에게 전달되는 파일 바이트나 Git이 추적하는 실행 비트, 심볼릭 링크 대상이 달라도 테스트가 통과할 수 있다. 현재 내보내기 구현에서 이런 차이가 발생한다는 근거는 확인되지 않았다.",
+        "evidence": "test_m3_d9_fixes.py:580–603은 is_file()을 통과한 경로를 read_text(errors=\"replace\")로 읽어 두 번째 회차의 사전만 비교한다. src/agentflow/git/repo.py:403–422의 내보내기는 동일 SHA에서 경로별 blob과 모드를 읽는다.",
+        "suggested_test": "두 회차 모두에서 두 복사본의 경로, 파일 바이트, 실행 비트와 링크 대상을 비교한다. 구현자가 커밋한 합법적인 수정 내용이 두 복사본에 동일하게 포함되는 경우도 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
