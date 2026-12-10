@@ -38,6 +38,8 @@ class GateDecision:
     reasons: list[str] = field(default_factory=lambda: list[str]())
     feedback: list[Finding] = field(default_factory=lambda: list[Finding]())
     """구현 에이전트에게 돌려줄 결함 목록."""
+    advisory: list[Finding] = field(default_factory=lambda: list[Finding]())
+    """두 리뷰의 비차단 결함 전체. 검사 실패 등으로 수정 회차가 되면 함께 넘긴다 (14회차 B)."""
 
 
 def is_blocking(finding: Finding) -> bool:
@@ -60,6 +62,7 @@ def check_review_identity(
 def evaluate_reviews(reviews: Mapping[AgentRole, ReviewOutput | InvalidReview]) -> GateDecision:
     reasons: list[str] = []
     feedback: list[Finding] = []
+    advisory: list[Finding] = []
     for role in REVIEWER_ROLES:
         review = reviews.get(role)
         if review is None:
@@ -81,10 +84,7 @@ def evaluate_reviews(reviews: Mapping[AgentRole, ReviewOutput | InvalidReview]) 
         requested = review.verdict is Verdict.CHANGES_REQUESTED
         if requested:
             reasons.append(f"{role.value}: changes_requested")
-        if blocking or requested:
-            # 이 리뷰가 수정 회차의 근거면 verdict와 관계없이 같은 리뷰의 비차단 결함도
-            # 빠뜨리지 않는다. 차단 결함은 위에서 넣었다 (12회차 B, 13회차 B, AC-09.1)
-            feedback.extend(f for f in review.findings if not is_blocking(f))
+        advisory.extend(f for f in review.findings if not is_blocking(f))
         if requested and not review.findings:
             # 근거 없는 수정 요청이면 구현 에이전트가 받을 지시가 비게 된다.
             # 빈 피드백으로 재시도하지 않도록 그 사실을 결함으로 넘긴다 (M3 교차 리뷰 B7).
@@ -97,4 +97,8 @@ def evaluate_reviews(reviews: Mapping[AgentRole, ReviewOutput | InvalidReview]) 
                     ),
                 )
             )
-    return GateDecision(passed=not reasons, reasons=reasons, feedback=feedback)
+    if reasons:
+        # 수정 회차가 되면 어느 리뷰가 촉발했든 두 리뷰의 비차단 결함을 모두 넘긴다.
+        # 차단 결함 뒤에 둔다 (12, 13, 14회차 B, AC-09.1)
+        feedback.extend(advisory)
+    return GateDecision(passed=not reasons, reasons=reasons, feedback=feedback, advisory=advisory)

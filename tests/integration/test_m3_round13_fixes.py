@@ -66,10 +66,14 @@ def test_pass_verdict_with_blocking_finding_keeps_non_blocking_findings() -> Non
     """13회차 B(AC-09.1): verdict가 pass여도 차단 결함으로 수정 회차가 되면 같은 리뷰의
     비차단 결함도 한 번씩 넘긴다. 차단 결함이 없는 pass 리뷰는 아무것도 넘기지 않는다."""
     high = Finding(severity=Severity.HIGH, description="높음")
-    low = Finding(severity=Severity.LOW, description="낮음")
+    low_a = Finding(severity=Severity.LOW, description="A 낮음")
+    low_b = Finding(severity=Severity.LOW, description="B 낮음")
     a = ReviewOutput(role=A, task_id="T-1", commit_sha="x", verdict=Verdict.PASS,
-                     findings=[low, high])  # fmt: skip
-    b = ReviewOutput(role=B, task_id="T-1", commit_sha="x", verdict=Verdict.PASS, findings=[low])
+                     findings=[low_a, high])  # fmt: skip
+    b = ReviewOutput(role=B, task_id="T-1", commit_sha="x", verdict=Verdict.PASS, findings=[low_b])
     decision = evaluate_reviews({A: a, B: b})
     assert not decision.passed
-    assert decision.feedback == [high, low]
+    # 14회차 B: 수정 회차를 촉발하지 않은 B의 비차단 결함도 넘긴다
+    assert decision.feedback == [high, low_a, low_b]
+    passing = evaluate_reviews({A: b, B: b.model_copy(update={"role": B})})
+    assert passing.passed and passing.feedback == [] and passing.advisory == [low_b, low_b]

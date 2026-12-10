@@ -559,10 +559,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                    pending_logs.append("
-        "(role, attempt_id, result.log_text, result.error))",
-        "                    self._flush_review_logs("
-        "ctx, [(role, attempt_id, result.log_text, result.error)])",
+        "                    pending_logs.append((role, attempt_id, result))",
+        "                    self._flush_review_logs(ctx, [(role, attempt_id, result)])",
         "D9 리뷰 로그를 회차 중에 씀",
     ),
     (
@@ -837,7 +835,7 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if not r.passed and r.exit_code is None\n",
+        "            if not r.passed and r.exit_code is None and not r.tool_missing\n",
         "            if False\n",
         "R11 종료 코드 없는 실패를 통과로",
     ),
@@ -855,8 +853,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         GATE,
-        "            feedback.extend(f for f in review.findings if not is_blocking(f))",
-        "            feedback.extend([])",
+        "        advisory.extend(f for f in review.findings if not is_blocking(f))",
+        "        advisory.extend([])",
         "R12 비차단 결함 피드백 누락",
     ),
     (
@@ -873,9 +871,27 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         GATE,
-        "        if blocking or requested:",
-        "        if requested:",
+        "    if reasons:\n        # 수정 회차가 되면",
+        "    if False:\n        # 수정 회차가 되면",
         "R13 pass 리뷰의 비차단 결함 누락",
+    ),
+    (
+        RUNNER,
+        "            if not request.defer_log:\n                a.usage_json",
+        "            if True:\n                a.usage_json",
+        "R14 리뷰어 usage와 모델을 회차 중 저장",
+    ),
+    (
+        CHECKS,
+        "                    await asyncio.wait_for(proc.wait(), timeout=10)",
+        "                    await proc.wait()",
+        "R14 버전 조회 시간 초과 후 무한 대기",
+    ),
+    (
+        RUNNER,
+        "feedback = [*gate_findings, *decision.advisory]",
+        "feedback = gate_findings",
+        "R14 검사 실패 시 리뷰 비차단 결함 누락",
     ),
 ]
 

@@ -201,6 +201,12 @@ def _numbers_only(value: object) -> dict[str, object] | None:
     return out
 
 
+def _usage_json(result: AgentResult) -> str | None:
+    """외부 출력이므로 숫자만 남기고, 마스킹하고 크기를 제한한다 (AC-05.4, 11회차 B)."""
+    usage = _numbers_only(result.usage) if result.usage else None
+    return bounded(redact(json.dumps(usage, ensure_ascii=False)), 8192) if usage else None
+
+
 class TaskRunner:
     def __init__(
         self,
@@ -496,6 +502,9 @@ class TaskRunner:
                 # 환경 문제로 멈추더라도 이 회차의 결함은 저장한다. 사람이 차단을 풀고 다시
                 # 실행할 때 구현 에이전트가 받아야 한다 (AC-09.1, 8회차 B)
                 pending = [*decision.feedback, *gate_findings]
+                if pending and decision.passed:
+                    # 리뷰는 통과했어도 수정 회차가 되면 리뷰의 비차단 결함도 넘긴다 (14회차 B)
+                    pending += decision.advisory
                 if pending:
                     self._save_feedback(task_id, pending)
                 # 리뷰어가 차단을 알렸어도 이 수정본의 검사 결과는 남긴 뒤 멈춘다 (B8, AC-09.2)
@@ -519,7 +528,8 @@ class TaskRunner:
                 continue
             self._move(run_id, task_id, TaskEvent.REVIEWS_PASSED)
             if gate_findings:
-                feedback = gate_findings
+                # 검사만 실패해도 두 리뷰의 비차단 결함을 함께 넘긴다 (14회차 B, AC-09.1)
+                feedback = [*gate_findings, *decision.advisory]
                 self._save_feedback(task_id, feedback)
                 self._move(
                     run_id,
@@ -907,13 +917,11 @@ class TaskRunner:
                 else result.error
             )
             a.is_fake = result.is_fake
-            # 외부 출력이므로 숫자만 남기고, 마스킹하고 크기를 제한한다 (AC-05.4).
-            # 리뷰어 usage는 회차 중에 저장되므로 CLI가 넣은 문자열이 새지 않게 한다 (11회차 B)
-            usage = _numbers_only(result.usage) if result.usage else None
-            a.usage_json = (
-                bounded(redact(json.dumps(usage, ensure_ascii=False)), 8192) if usage else None
-            )
-            a.model = result.model
+            # 리뷰어의 usage와 모델 값도 CLI 응답에서 온다. 키 이름과 모델 문자열에 임의 문구가
+            # 들어갈 수 있으므로 로그처럼 회차가 끝난 뒤에 쓴다 (11회차 B, 14회차 B, AC-07.2)
+            if not request.defer_log:
+                a.usage_json = _usage_json(result)
+                a.model = result.model
             a.log_path = result.log_path
             s.add(
                 Event(
@@ -985,7 +993,7 @@ class TaskRunner:
                     )
                     if attempt_log is not None:
                         attempt_log.append(attempt_id)
-                    pending_logs.append((role, attempt_id, result.log_text, result.error))
+                    pending_logs.append((role, attempt_id, result))
                     try:
                         changed = copy_dir is not None and (
                             await asyncio.to_thread(tree_hash, copy_dir) != before
@@ -1014,7 +1022,7 @@ class TaskRunner:
                 raise RuntimeError("리뷰어 호출 결과가 없다")
             return role, result, attempt_id, tampered
 
-        pending_logs: list[tuple[AgentRole, int, str | None, str | None]] = []
+        pending_logs: list[tuple[AgentRole, int, AgentResult]] = []
         try:
             async with asyncio.TaskGroup() as tg:
                 tasks = [tg.create_task(one(r)) for r in REVIEWER_ROLES]
@@ -1115,13 +1123,16 @@ class TaskRunner:
         return evaluate_reviews(parsed), env_error, any_fake
 
     def _flush_review_logs(
-        self, ctx: _TaskContext, logs: Sequence[tuple[AgentRole, int, str | None, str | None]]
+        self, ctx: _TaskContext, logs: Sequence[tuple[AgentRole, int, AgentResult]]
     ) -> None:
         if not logs:
             return
         with self._sf.begin() as s:
-            for role, attempt_id, text, error in logs:
+            for role, attempt_id, result in logs:
+                text, error = result.log_text, result.error
                 attempt = s.get_one(Attempt, attempt_id)
+                attempt.usage_json = _usage_json(result)
+                attempt.model = result.model
                 if (
                     error
                     and attempt.status == "failed"
@@ -1244,17 +1255,18 @@ class TaskRunner:
             # 버전 조회만 실패한 검사도 실행 결과가 실패면 결함을 전달한다 (10회차 B, AC-09.1)
             and (not r.tool_missing or (r.version_missing and (r.timed_out or r.exit_code != 0)))
         ]
+        # 종료 코드를 얻지 못한 실패도 통과로 두지 않는다 (11회차 A). 다른 실패나 환경 오류가
+        # 함께 있어도 빠뜨리지 않고 피드백에 넣는다 (13회차 B, 14회차 B, AC-09.1).
+        # 도구 없음은 아래에서 환경 오류다.
+        failed += [
+            Finding(severity=Severity.HIGH, description=f"검사 실패: {r.name} (종료 코드 없음)")
+            for r in results
+            if not r.passed and r.exit_code is None and not r.tool_missing
+        ]
         if copy_error is not None:
             return _EnvError(copy_error, failed)
         if any(r.tool_missing for r in results):
             return _EnvError("필수 검사 도구 없음", failed)
-        # 종료 코드를 얻지 못한 실패도 통과로 두지 않는다 (11회차 A). 다른 실패가 함께 있어도
-        # 빠뜨리지 않고 피드백에 넣는다 (13회차 B, AC-09.1). 도구 없음은 위에서 환경 오류다.
-        failed += [
-            Finding(severity=Severity.HIGH, description=f"검사 실패: {r.name} (종료 코드 없음)")
-            for r in results
-            if not r.passed and r.exit_code is None
-        ]
         return failed or None
 
     def _store_check_results(

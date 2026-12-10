@@ -145,6 +145,9 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
                        log_path)  # fmt: skip
 
 
+VERSION_TIMEOUT_SEC = 60.0
+
+
 async def _tool_version(spec: CheckSpec) -> str | None:
     """버전 문자열. 확인할 수 없으면 None (종료 코드가 0이 아니거나 출력이 비었을 때)."""
     if spec.version_argv is None:
@@ -158,15 +161,19 @@ async def _tool_version(spec: CheckSpec) -> str | None:
                 proc = await asyncio.create_subprocess_exec(
                     *spec.version_argv, cwd=neutral,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                    start_new_session=True,  # 시간 초과 시 자식까지 정리하기 위함 (11회차 A)
                 )  # fmt: skip
             except (OSError, ValueError):
                 return None
             try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=60)
+                out, _ = await asyncio.wait_for(proc.communicate(), timeout=VERSION_TIMEOUT_SEC)
             except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.wait()
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                # 파이프를 물려받은 자식이 그룹을 벗어나 살아 있으면 wait()가 끝나지 않는다.
+                # 기다림에도 한도를 둔다. 검증 회차가 여기서 멈추지 않게 한다 (14회차 B)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=10)
                 return None
     except OSError:
         return None

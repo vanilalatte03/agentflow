@@ -1,0 +1,59 @@
+{
+  "_meta": {
+    "commit_sha": "6d46e36ebcc44533283783d787b4354c8e4ceb94",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 26,
+    "duration_ms": 175774,
+    "estimated_list_cost_usd": 1.5297908000000005,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M3-AF-07-08-09",
+    "commit_sha": "6d46e36ebcc44533283783d787b4354c8e4ceb94",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": null,
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 477,
+        "description": "After the last validation check (pytest), guard() checks for tampering only once, right after pytest returns (runner.py:477). Code that pytest runs (the implementer's tests) can start a process that detaches with setsid and outlives the check. run_check only kills the process group on timeout or cancellation (checks.py:111-123); after a normal exit it cleans nothing up, and a process in a new session escapes even killpg. That process can write the shared .git (config filter/attributes, refs), the implementer worktree or the user repo a few seconds later. In the next retry round, _prepare_workspace calls git first (prepare→is_dirty, worktree list), and only then do user_before/git_before (runner.py:377-378) take a new baseline. So the delayed change is absorbed into the baseline and the hold is never triggered. This weakens the purpose of the K10 protection (no git calls on a tampered .git). Same-user isolation in general is K23/K25 territory, but this specific vector (a detached process outliving the final guard) is not recorded in the traceability K list. I have not reproduced it; this is from reading the code.",
+        "evidence": "checks.py:109-131: on normal completion there is no os.killpg, and start_new_session alone cannot follow a grandchild that called setsid. runner.py:471-481: guard() runs once, right after _validate. runner.py:359-378: in the next loop iteration, _prepare_workspace(git) runs before git_before/user_before are taken.",
+        "suggested_test": "Integration test: during the pytest check, a fixture starts a detached child that sleeps ~1s and then appends to .git/config. Confirm the task ends up on hold rather than having the change absorbed into the next round's baseline. (Simple mitigation: compare against the final fingerprint from the previous round at the start of the next round or before calling git, or treat a mismatch between the last guard snapshot of the previous round and the new baseline as tampering.)",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-09",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 408,
+        "description": "When the snapshot step fails (implementation output error, snapshot failure, no changes), feedback is replaced with a single snapshot-failure message, and _save_feedback overwrites last_feedback_json. Defects reported by the reviews or checks in the previous round therefore don't reach the next implementer input, which weakens AC-09.1 (structured defect feedback). This is the same issue already recorded as K28 (low, deferred to M4). It does not lead to a false pass.",
+        "evidence": "runner.py:407-414: feedback = [Finding(HIGH, snapshot)]; self._save_feedback(task_id, feedback)",
+        "suggested_test": "In a fix round where the implementer returns malformed JSON, confirm that the next round's implementer prompt review_feedback still contains the previous round's review findings.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-08",
+        "file": "src/agentflow/quality/checks.py",
+        "line": 135,
+        "description": "The launcher decides 'tool not installed' from exit code 127 plus a marker string in the output. If the implementer's test code prints '[agentflow-launcher] No module named pytest' and exits with sys.exit(127), the result is misclassified as tool_missing. The runner then blocks with an environment error ('필수 검사 도구 없음', meaning required check tool missing) and does not use up the retry budget. This fails closed, so it is not a false pass, but implementation code can disguise a test failure as an environment error and halt the fix loop.",
+        "evidence": "checks.py:134-135: module_missing = code == _MISSING_EXIT and f\"{_MISSING_MARK}{spec.module}\" in text; runner.py:1249-1250: any tool_missing → _EnvError",
+        "suggested_test": "Run the pytest check on a fixture whose test prints the marker and exits 127. Confirm it is classified as a test failure (feedback) rather than an environment error. Possible approach: check the marker only on the first line of output, or report a missing module through a separate channel (e.g. a temporary file or a dedicated FD).",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
