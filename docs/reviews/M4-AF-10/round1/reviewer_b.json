@@ -1,0 +1,115 @@
+{
+  "_meta": {
+    "commit_sha": "e2ebb0d9074a15a26ee1d6a3bbecd08dc323cfd7",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 477041,
+      "cached_input_tokens": 414464,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 4254,
+      "reasoning_output_tokens": 310
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 110907,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M4-AF-10",
+    "commit_sha": "e2ebb0d9074a15a26ee1d6a3bbecd08dc323cfd7",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1354,
+        "description": "AC-10.1. 구현·리뷰 호출은 외부 실행 전에 attempt 의도를 커밋하고 종료 결과를 별도 트랜잭션으로 기록한다. 품질 검사 프로세스에는 사전 attempt 기록이 없어, 검사 실행 중 강제 종료되면 어느 검사가 시작됐는지 DB에서 복구할 수 없다.",
+        "evidence": "runner.py:954–975, 988–991, 1017–1049는 에이전트 의도·실행·결과를 분리한다. 검사 경로는 runner.py:1333–1358에서 `run_checks`를 실행한 뒤 결과를 모아 저장한다. docs/PRD.md:198은 외부 실행 전에 실행 의도와 고유 attempt ID를 저장하도록 요구한다.",
+        "suggested_test": "검사 프로세스가 시작 신호를 보낸 시점에 별도 DB 연결로 해당 검사의 커밋된 attempt를 확인한다. 정상 종료 시 같은 attempt에 종료 결과가 후속 트랜잭션으로 저장되는지도 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1846,
+        "description": "AC-10.2. 만료된 attempt를 식별하는 일반 경로는 구현되어 있다. 다만 복구가 활성 상태와 lease를 읽은 뒤 쓰기 잠금을 잡기 전에 다른 연결이 해당 attempt를 갱신하거나 성공으로 종료할 수 있다. 복구는 이전에 읽은 값으로 그 결과를 고아 실패로 덮어쓸 수 있다.",
+        "evidence": "runner.py:1846–1860은 활성 attempt를 읽고 Python에서 만료를 판정한 뒤 ORM 변경을 flush한다. 쓰기 시 상태나 lease를 다시 검사하는 조건이 없다. persistence/db.py:28–35의 SQLite 연결은 읽기 전에 쓰기 트랜잭션을 시작하도록 설정하지 않는다. tests/integration/test_m4_af10_leases.py:52–82는 만료와 유효 lease를 각각 순차적으로 검사한다.",
+        "suggested_test": "두 DB 연결을 사용해 복구가 만료 행을 읽은 직후 일시 정지한다. 다른 연결에서 lease 연장 또는 성공 종료를 커밋한 뒤 복구를 재개해 새 상태와 결과가 보존되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 844,
+        "description": "AC-10.3. 선점은 쓰기 잠금으로 직렬화되어 승자를 하나로 제한하지만, 선점에 실패한 실행도 작업 행의 `updated_at`을 커밋한다. 선점 전 `RETRY_WAIT` 경로에서는 소유자 확인 없이 상태, 재시도 횟수와 작업 이벤트까지 변경할 수 있다.",
+        "evidence": "runner.py:843–849의 UPDATE 조건은 작업 ID뿐이다. READY가 아니면 갱신 이후 정상 반환하므로 트랜잭션이 커밋된다. runner.py:413–415, 435–443, 878–900을 따라가면 새 `run_task` 호출은 펜스 없이 `_retry_or_block`에 들어간다. tests/integration/test_m4_af10_ownership.py:75–82는 승자와 시작 이벤트 수만 검사한다.",
+        "suggested_test": "승자가 선점한 뒤 패자의 선점이 끝날 때까지 `updated_at`과 작업 기록을 비교한다. 기존 소유자가 `RETRY_WAIT`에 진입한 직후 다른 run의 `run_task`를 호출해 상태, 카운터와 이벤트가 보존되는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1827,
+        "description": "AC-10.3. 고아 복구가 DB 소유권을 회수해도 이전 외부 호출은 계속 실행될 수 있다. 새 run이 같은 작업의 구현을 시작하므로 실행이 겹친다. 이전 run이 결과 저장 단계에서 차단되더라도 이미 실행 중인 외부 호출을 멈추지는 못한다.",
+        "evidence": "runner.py:1814–1829는 DB에서 attempt를 실패로 닫고 소유자를 지운다. runner.py:988–991, 1017–1019의 외부 호출은 반환한 뒤에 다음 소유권 검사를 받는다. tests/integration/test_m4_af10_ownership.py:169–182의 이전 구현 콜백은 새 run이 작업을 끝낼 때까지 반환하지 않으므로 해당 테스트 자체가 호출 중첩을 허용한다.",
+        "suggested_test": "이전 구현 어댑터를 배리어에 대기시킨 채 lease를 만료시킨다. 이전 호출이 종료되기 전에 새 run의 구현 어댑터가 시작되는지를 별도 신호로 검사한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 416,
+        "description": "AC-10.3. 소유권을 잃은 실행이 펜스를 해제한 뒤 해당 작업에 연결된 `ownership_lost` 이벤트를 새로 커밋한다. 작업 기록을 바꾸지 못해야 한다는 기준에 위배된다.",
+        "evidence": "runner.py:416–426은 `_FENCE`를 `None`으로 설정하고 이전 `run_id`와 해당 `task_id`로 이벤트를 삽입한다. tests/integration/test_m4_af10_ownership.py:189–191은 이 작업 기록이 추가되어야 통과한다.",
+        "suggested_test": "소유권 회수 후 이전 실행을 다시 진행시켜 작업에 연결된 신규 이벤트가 없는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_m4_af10_ownership.py",
+        "line": 217,
+        "description": "AC-10.3. DB의 부분 고유 인덱스와 같은 역할 중복 거절 테스트는 확인했다. 리뷰 A/B 테스트는 한 세션에서 `running` 행 두 개를 직접 삽입하므로, 요구된 동시 요청에서 두 역할이 실제로 겹쳐 실행되는지 확인하지 않는다.",
+        "evidence": "persistence/schema.py:176–186은 활성 상태에 `(task_id, role)` 고유 인덱스를 적용한다. test_m4_af10_ownership.py:199–229는 DB의 거절·허용을 확인하지만 리뷰 어댑터를 호출하지 않는다.",
+        "suggested_test": "A와 B가 모두 어댑터에 진입할 때까지 각 호출을 배리어에서 대기시킨다. 별도 DB 연결로 같은 작업과 run에 두 역할의 활성 attempt가 함께 존재하는지 확인한 뒤 배리어를 해제한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_m4_af10_sigkill.py",
+        "line": 150,
+        "description": "AC-10.4. 통합 결과가 커밋된 마커는 재시작 시 기록만 마치고, 의도 마커가 남으면 재호출 없이 보류한다. 별도 통합 테스트가 두 경로를 확인한다. SIGKILL 시험에는 외부 통합이 실제로 반영된 직후부터 성공 마커가 커밋되기 직전까지의 구간을 직접 확인하는 단언이 없다.",
+        "evidence": "runner.py:1468–1491과 tests/integration/test_m4_af10_integration_marker.py:66–122가 마커 재개와 보류를 다룬다. SIGKILL 자식의 `HangingIntegrator`는 외부 효과 없이 대기하고, `integrated` 지점은 기본 `MarkerOnlyIntegrator`를 사용한다(tests/fixtures/crash_child_points.py:46–55, 94–97 및 runner.py:141–145).",
+        "suggested_test": "테스트 통합기가 DB 외부의 지속적인 기록에 통합 효과를 한 번 남기고 반환 전에 대기하도록 한다. 효과 확인 후 SIGKILL을 보내고 재시작해 효과가 한 건이며 작업이 재통합되지 않는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "tests/integration/test_m4_af10_sigkill.py",
+        "line": 122,
+        "description": "AC-10.5. 다섯 지점에 실제 SIGKILL을 보내지만, 재시작에서 attempt lease 만료 경로나 소유권 경쟁을 검증하지 않는다. 제공된 스냅샷에서 리뷰 대상 커밋의 강제 종료·복구 실행 로그도 확인하지 못했다. 독립 재실행은 읽기 전용 환경의 임시 디렉터리 생성 실패와 권한 승인 요청 거절로 시작하지 못했다.",
+        "evidence": "test_m4_af10_sigkill.py:122–145는 run lease만 1초로 설정하고 `orphaned` 문자열을 검사한다. 자식은 runner.py:159의 기본 attempt lease 1,500초를 사용한다(tests/fixtures/crash_child_points.py:88–93). test_m4_af10_sigkill.py:128–130, 160–161은 재시작 run 하나를 호출해 종료 후 시작 이벤트 두 건을 센다. docs/evidence/m4/mutation-check-af10.txt:1은 831acf0 기준 변형 점검을 명시한다. 스냅샷에 Git 메타데이터가 없어 제공된 SHA도 독립 대조할 수 없었다.",
+        "suggested_test": "SIGKILL 직전 별도 연결에서 attempt 의도가 커밋됐는지 확인하고, run heartbeat가 유효한 동안 attempt lease만 만료시켜 `attempt_orphaned`와 해당 attempt ID를 검증한다. 같은 DB에 별도 연결로 재시작 요청을 경합시켜 단일 선점과 패자의 무기록을 확인하고 대상 커밋의 실행 로그를 보존한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}

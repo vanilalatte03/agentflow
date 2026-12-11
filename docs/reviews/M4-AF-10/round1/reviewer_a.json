@@ -1,0 +1,79 @@
+{
+  "_meta": {
+    "commit_sha": "e2ebb0d9074a15a26ee1d6a3bbecd08dc323cfd7",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 19,
+    "duration_ms": 124167,
+    "estimated_list_cost_usd": 1.0221468,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M4-AF-10",
+    "commit_sha": "e2ebb0d9074a15a26ee1d6a3bbecd08dc323cfd7",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 836,
+        "description": "A run that was wrongly judged dead and fenced off keeps running and claiming new tasks, and other runs immediately treat those new tasks as orphans. That lets two runs execute the same task at the same time, which breaks AC-10.3 (only one run executes a task at a time). Step by step: (1) When `_recover_one` (L1821-1827) reclaims a task, it sets the owning run's `runs.status` to 'failed'. (2) The run that lost ownership catches `OwnershipLostError` in `run_task` (L416-427) and returns. `run_project` (L342-346) then continues its loop and fetches the next READY task with `_next_ready`. (3) `_claim` (L843-849) never checks whether this run's own `Run.status` is still 'running', so it claims the new task T2. (4) `_heartbeat` (L370) keeps updating `heartbeat_at` but never restores the status. Since `_owner_alive` (L1799) treats any status other than 'running' as dead, T2 is judged an orphan right away by another run's `recover_orphans` at startup (L1870) or by `invalidate_task` (L1762). It is reclaimed even though its owner is actively working on it. (5) Fencing blocks DB writes, but the old run's external agent subprocess, already running in T2's worktree, is not cancelled. As a result, two runs' implementer agents work in the same worktree at once, and the new owner's `workspace.snapshot` (L773) can commit the other agent's partial changes. Finally, `_finish_run` (L400) overwrites the 'failed' status with completed/blocked, which corrupts the audit record. I confirmed this path by reading the code; I did not reproduce it with a test.",
+        "evidence": "_claim: `s.execute(update(Task)...); current = ...; if current is not READY: return` — no check of Run.status. _owner_alive: `if run.status != \"running\" ...: return False`. _recover_one: `run.status = \"failed\"`. _finish_run: `run.status = \"completed\" if ... else \"blocked\"`",
+        "suggested_test": "Inside the first task's implementer callback, call recover_orphans to mark the run failed (the misjudged-dead scenario from test_run_that_lost_ownership_cannot_write). Put two READY tasks in the project and call run_project. Verify that the run no longer claims T2 after ownership loss (no task_start event for that run) and that the run status remains 'failed'. Fix direction: in _claim, check in the same transaction that Run.status=='running'; once OwnershipLostError occurs, stop the run_project loop; do not overwrite 'failed' in _finish_run.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 530,
+        "description": "If ownership is lost during the review stage, `OwnershipLostError` is wrapped in an ExceptionGroup by the `asyncio.TaskGroup` (L1137). `_run_task`'s `except* Exception` (L530-536) then catches it as an ordinary review error and turns it into a `review_failure` string. The run does not stop and goes on to `_validate` (L553), which runs every configured check, including pytest that executes agent code, as external processes. Only afterwards does `_store_check_results` (fenced) raise again and halt it. DB records are not changed, but a run that lost ownership keeps doing external work on that task (running checks, writing evidence logs), which goes against the intent of AC-10.3. The `except BaseException` in `_review` (L1139-1143) also swallows the `_flush_review_logs` failure with `suppress(Exception)`. No current test covers losing ownership during review.",
+        "evidence": "except* Exception as eg: exc0 = eg.exceptions[0]; review_failure = review_failure or bounded(...)",
+        "suggested_test": "In the reviewer_a FakeAdapter callback, call recover_orphans to reclaim the task. Verify that run_task ends with ownership_lost and that no check (PASSING_CHECK) runs, e.g. via a marker file.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1481,
+        "description": "There is no way to resolve an 'intent' integration marker. `_resume_integration` blocks with hold=True whenever an intent/integrated marker exists. Nothing outside runner.py touches `Integration`: a grep for `Integration` in src/agentflow outside runner.py found only schema.py. So even after a person confirms the result and runs release_hold/unblock, the next claim finds the same intent marker and blocks again. AC-10.4 (no duplicate integration) is preserved, but recovery has no way forward, so the task stays stuck permanently. The hold reason says 'needs human confirmation', but there is no means to record that confirmation (integrated/not integrated).",
+        "evidence": "if state == \"intent\": return self._block(..., hold=True)  /  grep Integration in src/agentflow (outside runner) → only schema.py",
+        "suggested_test": "Leave an intent marker, call release_hold/unblock, then call run_project again and verify that the task is not blocked again, either because the marker was resolved or through an explicit API.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1429,
+        "description": "In `_integrate`, if a marker for the same (task, SHA) already exists, it is unconditionally changed to 'integrated' and the external integration is skipped. That includes 'superseded' markers (integrated on an old prerequisite base, then invalidated) and 'verified' markers. With a real workspace the SHA changes every time, so this is unlikely to happen; without a workspace, though, the SHA comes from the agent's report and can repeat. A superseded revision could then be revived without being re-integrated onto the new prerequisite base.",
+        "evidence": "if marker is not None: marker.state = \"integrated\"; return True",
+        "suggested_test": "Leave a superseded marker for the same SHA, call _integrate, and verify that the integrator is called again (or that this is explicitly rejected).",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 995,
+        "description": "The CancelledError handler in `_call_agent` writes the result through a fenced transaction. If ownership has already been lost at that point, `OwnershipLostError` replaces `CancelledError`, so the cancellation is not propagated as a cancellation. Also, `run_task` (L418-426) unfencedly records an `ownership_lost` event carrying task_id, which is technically a write to that task's records. Neither path changes state, so this is low severity.",
+        "evidence": "except asyncio.CancelledError: with self._sf.begin() as s: ... raise",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
