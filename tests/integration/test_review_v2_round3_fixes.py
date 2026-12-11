@@ -123,8 +123,8 @@ async def test_run_task_on_task_that_left_ready_returns_quietly(
     roles = {AgentRole.IMPLEMENTER: fake, AgentRole.REVIEWER_A: fake, AgentRole.REVIEWER_B: fake}
     runner = TaskRunner(sf, roles, config)
     run_id = runner.start_run(seeded.project_id)
-    claimed = runner._claim(run_id, seeded.task_ids["T-2"])  # pyright: ignore[reportPrivateUsage]
-    assert claimed.value == "pending"
+    claimed, won = runner._claim(run_id, seeded.task_ids["T-2"])  # pyright: ignore[reportPrivateUsage]
+    assert claimed.value == "pending" and not won
     with sf.begin() as s:  # RETRY_WAIT이 아닌데 재시도 경로에 들어와도 예외 없음
         t1 = seeded.task_ids["T-1"]
         apply_event(s, None, t1, TaskEvent.START)

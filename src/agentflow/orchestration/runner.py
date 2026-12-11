@@ -21,7 +21,8 @@ import os
 import shutil
 import subprocess  # nosec B404  (고정 인자 배열로만 실행)
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, timedelta
 from pathlib import Path
@@ -95,6 +96,41 @@ IN_FLIGHT = (
     TaskStatus.VALIDATING,
     TaskStatus.INTEGRATING,
 )
+
+
+class OwnershipLostError(Exception):
+    """이 실행이 작업 소유권을 잃었다. 그 작업의 상태와 기록을 더 바꾸지 않는다 (AC-10.3 v5)."""
+
+
+_FENCE: ContextVar[tuple[int, int] | None] = ContextVar("agentflow_task_fence", default=None)
+"""(run_id, task_id). run_task 안에서만 설정된다. 그 안에서 만든 asyncio 작업(리뷰 병렬 실행,
+to_thread)은 값을 물려받고, 그 전에 만든 heartbeat 작업은 물려받지 않는다."""
+
+
+class _FencedSessions:
+    """쓰기 트랜잭션마다 작업 소유권을 확인하는 세션 팩토리 (AC-10.3 v5, 소유권 펜싱).
+
+    첫 문장이 작업 행을 갱신해 쓰기 잠금을 잡은 뒤 소유자를 읽으므로, 확인과 쓰기 사이에
+    다른 실행이 소유자를 바꿀 수 없다. 소유자가 다르면 트랜잭션 전체를 되돌린다.
+    """
+
+    def __init__(self, sf: sessionmaker[Session]) -> None:
+        self._sf = sf
+
+    def __call__(self) -> Session:
+        return self._sf()
+
+    @contextlib.contextmanager
+    def begin(self) -> Generator[Session]:
+        with self._sf.begin() as s:
+            fence = _FENCE.get()
+            if fence is not None:
+                run_id, task_id = fence
+                s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
+                owner = s.scalar(select(Task.owner_run_id).where(Task.id == task_id))
+                if owner != run_id:
+                    raise OwnershipLostError(f"작업 {task_id}의 소유자가 실행 {owner}로 바뀜")
+            yield s
 
 
 class Integrator(Protocol):
@@ -218,7 +254,7 @@ class TaskRunner:
         config: RunnerConfig,
         integrator: Integrator | None = None,
     ) -> None:
-        self._sf = session_factory
+        self._sf = _FencedSessions(session_factory)
         self._adapters = adapters
         self._config = config
         real = sorted(
@@ -363,6 +399,26 @@ class TaskRunner:
 
     # ----------------------------------------------------------------- task
     async def run_task(self, run_id: int, task_id: int) -> TaskStatus:
+        """작업 하나를 끝까지 실행한다. 선점 뒤의 모든 쓰기는 소유권을 확인한다 (AC-10.3 v5)."""
+        token = _FENCE.set(None)
+        try:
+            return await self._run_task(run_id, task_id)
+        except OwnershipLostError as exc:
+            _FENCE.set(None)
+            with self._sf.begin() as s:
+                s.add(
+                    Event(
+                        run_id=run_id,
+                        task_id=task_id,
+                        event_type="ownership_lost",
+                        payload_json=json.dumps({"reason": str(exc)}, ensure_ascii=False),
+                    )
+                )
+            return self._status(task_id)
+        finally:
+            _FENCE.reset(token)
+
+    async def _run_task(self, run_id: int, task_id: int) -> TaskStatus:
         ctx = self._load_context(task_id)
         feedback: list[Finding] = self._load_feedback(task_id)
         while True:
@@ -371,9 +427,10 @@ class TaskRunner:
                 status = self._retry_or_block(run_id, task_id)
             if status is not TaskStatus.READY:
                 return status
-            claimed = self._claim(run_id, task_id)
-            if claimed is not TaskStatus.RUNNING:
-                return claimed  # 그 사이 다른 세션이 상태를 바꿨다 (예: 선행 무효화)
+            claimed, won = self._claim(run_id, task_id)
+            if not won:
+                return claimed  # 다른 실행이 먼저 선점했거나 다른 세션이 상태를 바꿨다
+            _FENCE.set((run_id, task_id))  # 이제부터 이 작업의 쓰기는 소유권을 확인한다
             # 선점 시점의 선행 작업 검증 SHA. 기록 직전에 같은지 다시 본다 (ABA 방지).
             dep_snapshot = self._dependency_shas(task_id)
             try:
@@ -763,18 +820,20 @@ class TaskRunner:
         with self._sf.begin() as s:
             return apply_event(s, run_id, task_id, event, payload)
 
-    def _claim(self, run_id: int, task_id: int) -> TaskStatus:
+    def _claim(self, run_id: int, task_id: int) -> tuple[TaskStatus, bool]:
         """READY인 작업을 같은 트랜잭션 안에서 다시 확인하고 RUNNING으로 바꾼다.
 
-        상태를 읽은 뒤 다른 세션이 바꿨으면 예외 대신 현재 상태를 돌려준다 (v2 리뷰 3회차).
+        상태를 읽은 뒤 다른 세션이 바꿨으면 예외 대신 현재 상태와 False를 돌려준다
+        (v2 리뷰 3회차). 상태만 보면 다른 실행이 먼저 선점한 경우도 RUNNING이라, 선점에
+        성공했는지는 따로 돌려준다 (AC-10.3 v5, 동시 선점 시험에서 발견).
         """
         with self._sf.begin() as s:
             s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
             current = TaskStatus(s.get_one(Task, task_id).status)
             if current is not TaskStatus.READY:
-                return current
+                return current, False
             s.get_one(Task, task_id).owner_run_id = run_id
-            return apply_event(s, run_id, task_id, TaskEvent.START)
+            return apply_event(s, run_id, task_id, TaskEvent.START), True
 
     def _save_feedback(self, task_id: int, feedback: Sequence[Finding]) -> None:
         with self._sf.begin() as s:
@@ -1665,6 +1724,8 @@ def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
         if run.status == "running":
             run.status = "failed"
             run.stopped_at = utcnow()
+    # 소유권을 회수한다. 죽은 것으로 판정된 실행이 실제로 살아 있어도 이후 쓰기는 실패한다
+    task.owner_run_id = None
     apply_event(session, None, task.id, TaskEvent.ORPHAN_RECOVERED, payload)
     sync_requirement_statuses(session, task.id)
 

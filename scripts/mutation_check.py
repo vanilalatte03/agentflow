@@ -944,6 +944,25 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     (REPO, '"**/.claude/**", ', "", "K29 .claude 설정 변경 허용"),
     (REPO, '"**/.mcp.json", ', "", "K29 .mcp.json 변경 허용"),
     (REPO, '"**/.codex/**", ', "", "K29 .codex 설정 변경 허용"),
+    (
+        RUNNER,
+        "                if owner != run_id:\n",
+        "                if False:\n",
+        "AF10 소유권 확인 생략",
+    ),
+    (
+        RUNNER,
+        "                return current, False\n",
+        "                return current, True\n",
+        "AF10 선점에 진 실행도 진행",
+    ),
+    (RUNNER, "    task.owner_run_id = None\n", "", "AF10 고아 복구가 소유권을 회수하지 않음"),
+    (
+        RUNNER,
+        "            _FENCE.set((run_id, task_id))",
+        "            pass",
+        "AF10 선점 뒤 소유권 표시 생략",
+    ),
 ]
 
 
