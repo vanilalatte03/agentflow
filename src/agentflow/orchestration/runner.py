@@ -441,6 +441,9 @@ class TaskRunner:
             if not won:
                 return claimed  # 다른 실행이 먼저 선점했거나 다른 세션이 상태를 바꿨다
             _FENCE.set((run_id, task_id))  # 이제부터 이 작업의 쓰기는 소유권을 확인한다
+            resumed = self._resume_integration(run_id, ctx)
+            if resumed is not None:
+                return resumed  # 통합 마커가 남은 작업은 다시 구현, 통합하지 않는다 (AC-10.4)
             # 선점 시점의 선행 작업 검증 SHA. 기록 직전에 같은지 다시 본다 (ABA 방지).
             dep_snapshot = self._dependency_shas(task_id)
             try:
@@ -630,7 +633,7 @@ class TaskRunner:
                     )  # fmt: skip
                     sync_requirement_statuses(s, task_id)  # 요구사항 상태도 갱신 (K19 재리뷰 A)
                 return TaskStatus.PENDING
-            if not await self._integrate(run_id, ctx, sha):
+            if not await self._integrate(run_id, ctx, sha, is_fake, dep_snapshot):
                 feedback = [Finding(severity=Severity.HIGH, description="통합 실패")]
                 self._save_feedback(task_id, feedback)  # 다른 실패 경로와 같이 저장 (A8)
                 self._move(run_id, task_id, TaskEvent.INTEGRATION_FAILED)
@@ -1404,28 +1407,88 @@ class TaskRunner:
                     )
                 )
 
-    async def _integrate(self, run_id: int, ctx: _TaskContext, sha: str) -> bool:
-        """같은 (작업, SHA)가 이미 통합되었으면 다시 통합하지 않는다 (AC-10.4)."""
-        with self._sf() as s:
-            done = s.scalars(
+    async def _integrate(
+        self,
+        run_id: int,
+        ctx: _TaskContext,
+        sha: str,
+        is_fake: bool,
+        dep_snapshot: dict[int, str | None],
+    ) -> bool:
+        """외부 통합 전에 의도를 기록하고, 성공하면 마커를 integrated로 바꾼다 (AC-10.1, 10.4).
+
+        같은 (작업, SHA)가 이미 통합되었으면 다시 통합하지 않는다. 통합 호출 중 죽으면 마커가
+        intent로 남아, 재시작한 실행이 사람 확인으로 넘긴다 (_resume_integration).
+        """
+        with self._sf.begin() as s:
+            marker = s.scalars(
                 select(Integration).where(
                     Integration.task_id == ctx.task_id, Integration.commit_sha == sha
                 )
             ).first()
-        if done is None:
-            if not await self._integrator.integrate(ctx.key, sha):
-                return False
-            with self._sf.begin() as s:
-                s.add(Integration(task_id=ctx.task_id, commit_sha=sha))
-                s.add(
-                    Event(
-                        run_id=run_id,
-                        task_id=ctx.task_id,
-                        event_type="integrated",
-                        payload_json=json.dumps({"sha": sha}),
-                    )
+            if marker is not None:
+                # 이미 통합한 수정본이다 (intent는 재개 단계에서 걸러진다)
+                marker.state = "integrated"
+                return True
+            s.add(
+                Integration(
+                    task_id=ctx.task_id, commit_sha=sha, state="intent", run_id=run_id,
+                    is_fake=is_fake,
+                    dep_snapshot_json=json.dumps({str(k): v for k, v in dep_snapshot.items()}),
                 )
+            )  # fmt: skip
+        ok = await self._integrator.integrate(ctx.key, sha)
+        with self._sf.begin() as s:
+            marker = s.scalars(
+                select(Integration).where(
+                    Integration.task_id == ctx.task_id, Integration.commit_sha == sha
+                )
+            ).one()
+            if not ok:
+                s.delete(marker)  # 통합되지 않았다. 같은 SHA로 다시 시도할 수 있게 지운다
+                return False
+            marker.state = "integrated"
+            s.add(
+                Event(
+                    run_id=run_id,
+                    task_id=ctx.task_id,
+                    event_type="integrated",
+                    payload_json=json.dumps({"sha": sha}),
+                )
+            )
         return True
+
+    def _resume_integration(self, run_id: int, ctx: _TaskContext) -> TaskStatus | None:
+        """끝나지 않은 통합 마커가 있으면 다시 구현, 통합하지 않고 처리한다 (AC-10.4).
+
+        - integrated: 통합은 끝났고 VERIFIED 기록 전에 멈췄다. 마커의 증거 정보로 기록을 마친다.
+        - intent: 통합 호출 중 멈춰 통합 여부를 알 수 없다. 다시 통합하면 중복일 수 있으므로
+          사람 확인으로 넘긴다 (보안 보류와 같은 hold).
+        """
+        with self._sf() as s:
+            marker = s.scalars(
+                select(Integration)
+                .where(
+                    Integration.task_id == ctx.task_id,
+                    Integration.state.in_(("intent", "integrated")),
+                )
+                .order_by(Integration.id.desc())
+            ).first()
+            if marker is None:
+                return None
+            state, sha, is_fake = marker.state, marker.commit_sha, marker.is_fake
+            snapshot = {int(k): v for k, v in json.loads(marker.dep_snapshot_json).items()}
+        if state == "intent":
+            return self._block(
+                run_id,
+                ctx.task_id,
+                f"통합 호출 중 중단되어 통합 여부를 알 수 없음 (SHA {sha}). 사람 확인 필요",
+                hold=True,
+            )
+        with self._sf.begin() as s:
+            s.get_one(Task, ctx.task_id).snapshot_sha = sha
+            apply_event(s, run_id, ctx.task_id, TaskEvent.INTEGRATION_RESUMED, {"sha": sha})
+        return self._mark_verified(run_id, ctx, sha, is_fake, snapshot)
 
     def _mark_verified(
         self,
@@ -1454,9 +1517,24 @@ class TaskRunner:
                     TaskEvent.DEPENDENCY_INVALIDATED,
                     {"reason": "선행 작업 검증 상실 (기록 직전 확인)"},
                 )
+                # 통합은 됐지만 이 수정본으로는 끝낼 수 없다. 재개 대상에서 뺀다 (AC-10.4)
+                s.execute(
+                    update(Integration)
+                    .where(Integration.task_id == ctx.task_id, Integration.commit_sha == sha,
+                           Integration.state == "integrated")
+                    .values(state="superseded")
+                )  # fmt: skip
                 sync_requirement_statuses(s, ctx.task_id)
+                # 선행이 이미 새 SHA로 검증되었으면(ABA) 곧바로 다시 하도록 준비 상태를 갱신
+                refresh_readiness(s, s.get_one(Task, ctx.task_id).project_id)
                 return TaskStatus.PENDING
             apply_event(s, run_id, ctx.task_id, TaskEvent.INTEGRATION_PASSED, {"sha": sha})
+            # 마커 완료를 VERIFIED와 같은 트랜잭션에 묶는다 (AC-10.4)
+            s.execute(
+                update(Integration)
+                .where(Integration.task_id == ctx.task_id, Integration.commit_sha == sha)
+                .values(state="verified")
+            )
             task = s.get_one(Task, ctx.task_id)
             task.verified_sha = sha
             task.last_feedback_json = None

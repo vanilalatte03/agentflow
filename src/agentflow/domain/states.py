@@ -50,6 +50,8 @@ class TaskEvent(StrEnum):
     UNBLOCK = "unblock"
     INVALIDATE = "invalidate"
     ORPHAN_RECOVERED = "orphan_recovered"
+    INTEGRATION_RESUMED = "integration_resumed"
+    """재시작한 실행이 통합 마커(integrated)를 보고 구현과 통합 없이 기록만 마친다 (AC-10.4)."""
 
 
 S = TaskStatus
@@ -81,6 +83,7 @@ TRANSITIONS: dict[tuple[TaskStatus, TaskEvent], TaskStatus] = {
     (S.REVIEWING, E.ORPHAN_RECOVERED): S.PENDING,
     (S.VALIDATING, E.ORPHAN_RECOVERED): S.PENDING,
     (S.INTEGRATING, E.ORPHAN_RECOVERED): S.PENDING,
+    (S.RUNNING, E.INTEGRATION_RESUMED): S.INTEGRATING,
 }
 
 TERMINAL_FOR_RUN: frozenset[TaskStatus] = frozenset({S.VERIFIED, S.BLOCKED})

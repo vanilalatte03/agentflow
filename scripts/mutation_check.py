@@ -58,7 +58,12 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "타임아웃을 통과로",
     ),
     (DB, '    cursor.execute("PRAGMA foreign_keys=ON")\n', "", "FK 끄기"),
-    (RUNNER, "        if done is None:\n", "        if True:\n", "통합 중복 방지 제거"),
+    (
+        RUNNER,
+        "            if marker is not None:\n",
+        "            if False:\n",
+        "통합 중복 방지 제거",
+    ),
     # 리뷰 1회차 수정 사항
     (
         RUNNER,
@@ -987,6 +992,48 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                raise\n",
         "K30 heartbeat 예외로 루프 종료",
     ),
+    (
+        RUNNER,
+        "            resumed = self._resume_integration(run_id, ctx)\n",
+        "            resumed = None\n",
+        "AF10 재시작 시 통합 마커 무시",
+    ),
+    (
+        RUNNER,
+        '        if state == "intent":\n',
+        "        if False:\n",
+        "AF10 통합 여부 모름을 완료로 처리",
+    ),
+    (
+        RUNNER,
+        'commit_sha=sha, state="intent", run_id=run_id,',
+        'commit_sha=sha, state="integrated", run_id=run_id,',
+        "AF10 통합 호출 전 의도 대신 완료로 기록",
+    ),
+    (
+        RUNNER,
+        "                s.delete(marker)  #",
+        "                pass  #",
+        "AF10 실패한 통합의 마커 유지",
+    ),
+    (
+        RUNNER,
+        '                .values(state="verified")\n',
+        '                .values(state="integrated")\n',
+        "AF10 VERIFIED와 마커 완료 분리",
+    ),
+    (
+        RUNNER,
+        '                    .values(state="superseded")\n',
+        '                    .values(state="integrated")\n',
+        "AF10 선행이 바뀐 통합을 재개 대상으로 유지",
+    ),
+    (
+        RUNNER,
+        "                refresh_readiness(s, s.get_one(Task, ctx.task_id).project_id)\n",
+        "",
+        "AF10 선행 교체 뒤 준비 상태 미갱신",
+    ),
 ]
 
 
@@ -1006,6 +1053,10 @@ def main() -> int:
         try:
             argv = [UV, "run", "-q", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
             r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=300)  # noqa: S603
+        except subprocess.TimeoutExpired:
+            # 변형이 테스트를 끝나지 않게 만들었다. 통과가 아니므로 잡힌 것으로 센다
+            results.append((desc, True, "시간 초과 (300초)"))
+            continue
         finally:
             p.write_text(orig)
         lines = [ln for ln in r.stdout.splitlines() if "FAILED" in ln or "Error" in ln][:1]

@@ -1,4 +1,4 @@
-# ADR-0006 PRD 상태도에 없던 전이 11개 추가
+# ADR-0006 PRD 상태도에 없던 전이 추가 (11개, 2026-12-11에 1개 더해 12개)
 
 - 상태: accepted (구현 판단, 사용자 검토 대상)
 - 날짜: 2026-12-08
@@ -36,6 +36,7 @@ A는 의미를 왜곡한다.
 | RETRY_WAIT --DEPENDENCY_INVALIDATED--> PENDING | (같은 이유) 재시도 대기 중 선행 무효화 |
 | RUNNING, REVIEWING, VALIDATING, INTEGRATING --ORPHAN_RECOVERED--> PENDING | (2026-12-09) 실행 루프가 죽어 heartbeat가 끊긴 작업 복구 (ADR-0010) |
 | BLOCKED --DEPENDENCY_INVALIDATED--> PENDING | (같은 이유) AC-03.4 v2 "모든 후속 작업을 pending으로". 이전 차단 사유는 이벤트에 남긴다 |
+| RUNNING --INTEGRATION_RESUMED--> INTEGRATING | (2026-12-11, AF-10 AC-10.4) 통합은 끝났지만 VERIFIED 기록 전에 실행이 죽은 작업. 재시작한 실행이 선점 직후 통합 마커(integrated)를 보고, 다시 구현하거나 통합하지 않고 기록만 마친다. INTEGRATING을 거치므로 VERIFIED로 가는 길은 여전히 통합 통과 하나다 |
 
 ## 반례 / 실패 가능성
 
@@ -47,8 +48,8 @@ A는 의미를 왜곡한다.
 
 ## 실제 검증 결과
 
-- `tests/unit/test_states.py::test_table_matches_prd_diagram_plus_documented_additions`가 표 전체 = PRD 전이 14개 + 이 ADR의 11개임을 고정한다. 이 ADR 없이 전이가 늘면 테스트가 실패한다.
-- 모든 (상태, 이벤트) 조합 153개 중 표에 없는 128개가 거절됨을 확인 (`test_illegal_transitions_rejected`).
+- `tests/unit/test_states.py::test_table_matches_prd_diagram_plus_documented_additions`가 표 전체 = PRD 전이 14개 + 이 ADR의 12개임을 고정한다. 이 ADR 없이 전이가 늘면 테스트가 실패한다.
+- 모든 (상태, 이벤트) 조합 중 표에 없는 것이 모두 거절됨을 확인 (2026-12-11 기준 162개 중 136개) (`test_illegal_transitions_rejected`).
 - VERIFIED로 들어가는 길은 통합 통과 하나뿐임을 확인 (`test_verified_is_only_reached_through_integration`).
 
 ## 배운 점

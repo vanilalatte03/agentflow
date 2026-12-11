@@ -55,6 +55,9 @@ RUN_STATUSES = [
 ]
 ATTEMPT_STATUSES = ["intent", "running", "succeeded", "failed"]
 ACTIVE_ATTEMPT_STATUSES = ["intent", "running"]
+INTEGRATION_STATES = ["intent", "integrated", "verified", "superseded"]
+"""통합 마커 상태 (AC-10.4). intent: 통합 호출 전 기록, integrated: 통합 성공, verified: VERIFIED와
+같은 트랜잭션에서 완료, superseded: 통합 뒤 선행 작업이 바뀌어 이 수정본으로는 끝낼 수 없음."""
 
 
 class Base(DeclarativeBase):
@@ -237,13 +240,27 @@ class Verification(Base):
 
 
 class Integration(Base):
-    """통합 마커. 재시작 후 같은 스냅샷을 다시 통합하지 않도록 한다 (AC-10.4)."""
+    """통합 마커. 재시작 후 같은 작업을 다시 통합하지 않도록 한다 (AC-10.4).
+
+    외부 통합 호출 전에 intent로 기록하고(AC-10.1), 성공하면 integrated, VERIFIED 기록과 같은
+    트랜잭션에서 verified로 바꾼다. 재시작한 실행은 integrated 마커를 보면 다시 구현, 통합하지 않고
+    기록만 마치고, intent 마커를 보면 통합 여부를 알 수 없으므로 사람 확인으로 넘긴다.
+    """
 
     __tablename__ = "integrations"
-    __table_args__ = (UniqueConstraint("task_id", "commit_sha"),)
+    __table_args__ = (
+        UniqueConstraint("task_id", "commit_sha"),
+        CheckConstraint(_in("state", INTEGRATION_STATES), name="ck_integration_state"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     task_id: Mapped[int] = mapped_column(ForeignKey("tasks.id"))
     commit_sha: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(20), default="intent")
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("runs.id"), default=None)
+    is_fake: Mapped[bool] = mapped_column(default=True)
+    """통합한 수정본의 증거가 Fake인가. 재시작 후 기록을 마칠 때 그대로 쓴다. 모르면 True."""
+    dep_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    """선점 시점의 선행 작업 검증 SHA. 재시작 후 기록을 마칠 때 선행이 바뀌었는지 본다."""
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
