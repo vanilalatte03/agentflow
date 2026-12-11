@@ -6,8 +6,10 @@
 설명 일부를 주면 설명에 그 문자열이 들어간 변형만 실행한다.
 """
 
+import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -1037,6 +1039,31 @@ MUTANTS: list[tuple[str, str, str, str]] = [
 ]
 
 
+TIMEOUT = 300
+
+
+def _run_suite() -> tuple[int | None, str]:
+    """테스트 묶음을 새 프로세스 그룹에서 돌린다. 시간 초과면 (None, 출력)."""
+    argv = [UV, "run", "-q", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
+    # uv가 띄운 pytest 손자 프로세스까지 함께 끝내려고 그룹을 새로 만든다.
+    # 예전에는 uv만 죽어 pytest가 남았고, 그 pytest가 파이프를 쥐고 있어 점검이 멈췄다
+    proc = subprocess.Popen(  # noqa: S603
+        argv,
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, _ = proc.communicate()
+        return None, out
+    return proc.returncode, out
+
+
 def main() -> int:
     for path, old, _new, desc in MUTANTS:  # 실행 전에 전부 확인해 중간 실패를 막는다
         count = (ROOT / path).read_text().count(old)
@@ -1051,18 +1078,18 @@ def main() -> int:
         orig = p.read_text()
         p.write_text(orig.replace(old, new))
         try:
-            argv = [UV, "run", "-q", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
-            r = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=300)  # noqa: S603
-        except subprocess.TimeoutExpired:
-            # 변형이 테스트를 끝나지 않게 만들었다. 통과가 아니므로 잡힌 것으로 센다
-            results.append((desc, True, "시간 초과 (300초)"))
-            continue
+            code, out = _run_suite()
         finally:
             p.write_text(orig)
-        lines = [ln for ln in r.stdout.splitlines() if "FAILED" in ln or "Error" in ln][:1]
-        results.append((desc, r.returncode != 0, lines[0][:110] if lines else ""))
-    for desc, killed, line in results:
-        print(f"{desc} | {'잡힘' if killed else '놓침'} | {line}")
+        if code is None:
+            # 변형이 테스트를 끝나지 않게 만들었다. 통과가 아니므로 잡힌 것으로 센다
+            results.append((desc, True, f"시간 초과 ({TIMEOUT}초)"))
+        else:
+            lines = [ln for ln in out.splitlines() if "FAILED" in ln or "Error" in ln][:1]
+            results.append((desc, code != 0, lines[0][:110] if lines else ""))
+        d, k, line = results[-1]
+        # 중간에 멈춰도 결과가 남도록 하나씩 바로 출력한다
+        print(f"{d} | {'잡힘' if k else '놓침'} | {line}", flush=True)
     killed = sum(1 for _, k, _ in results if k)
     print(f"killed {killed} / {len(results)}")
     return 0 if killed == len(results) else 1
