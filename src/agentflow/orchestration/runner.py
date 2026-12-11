@@ -24,7 +24,7 @@ import uuid
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -67,6 +67,7 @@ from agentflow.orchestration.planning import (
     refresh_readiness,
 )
 from agentflow.persistence.schema import (
+    ACTIVE_ATTEMPT_STATUSES,
     Attempt,
     Baseline,
     Event,
@@ -255,6 +256,8 @@ class TaskRunner:
         integrator: Integrator | None = None,
     ) -> None:
         self._sf = _FencedSessions(session_factory)
+        self.heartbeat_failures = 0
+        """heartbeat 기록 실패 횟수. 실패해도 루프는 계속 돈다 (K30)."""
         self._adapters = adapters
         self._config = config
         real = sorted(
@@ -361,15 +364,22 @@ class TaskRunner:
     async def _heartbeat(self, run_id: int) -> None:
         """실행이 살아 있음을 기록한다. 에이전트 호출 중에도 이벤트 루프에서 계속 돈다."""
         while True:
-            with self._sf.begin() as s:
-                now = utcnow()
-                s.get_one(Run, run_id).heartbeat_at = now
-                s.execute(
-                    update(Attempt)
-                    .where(Attempt.run_id == run_id, Attempt.status.in_(("intent", "running")))
-                    .values(heartbeat_at=now,
-                            lease_until=now + timedelta(seconds=self._config.lease_sec))
-                )  # fmt: skip
+            try:
+                with self._sf.begin() as s:
+                    now = utcnow()
+                    s.get_one(Run, run_id).heartbeat_at = now
+                    s.execute(
+                        update(Attempt)
+                        .where(Attempt.run_id == run_id,
+                               Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+                        .values(heartbeat_at=now,
+                                lease_until=now + timedelta(seconds=self._config.lease_sec))
+                    )  # fmt: skip
+            except Exception:
+                # DB 잠금 경합 등으로 한 번 실패해도 루프를 끝내지 않는다. 조용히 멈추면 살아 있는
+                # 실행이 고아로 판정되고, 끝날 때 그 예외가 _finish_run을 건너뛴다 (K30).
+                # 실패가 lease를 넘게 이어지면 고아 판정과 소유권 회수가 이 실행을 멈춘다.
+                self.heartbeat_failures += 1
             await asyncio.sleep(self._config.heartbeat_sec)
 
     def _next_ready(self, project_id: int) -> int | None:
@@ -947,6 +957,8 @@ class TaskRunner:
                 role=role.value,
                 status="intent",
                 adapter=adapter.name,
+                # 의도 단계에서 죽어도 lease로 고아를 식별한다 (AC-10.2)
+                lease_until=utcnow() + timedelta(seconds=self._config.lease_sec),
             )
             s.add(attempt)
             s.flush()
@@ -1708,15 +1720,24 @@ def _owner_alive(session: Session, task: Task, run_lease_sec: float) -> bool:
     run = session.get_one(Run, task.owner_run_id)
     if run.status != "running" or run.heartbeat_at is None:
         return False
-    beat = run.heartbeat_at if run.heartbeat_at.tzinfo else run.heartbeat_at.replace(tzinfo=UTC)
-    return beat >= utcnow() - timedelta(seconds=run_lease_sec)
+    return _aware(run.heartbeat_at) >= utcnow() - timedelta(seconds=run_lease_sec)
+
+
+def _aware(value: datetime) -> datetime:
+    """SQLite는 시간대를 저장하지 않는다. 저장한 값은 모두 UTC다."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _lease_expired(attempt: Attempt, now: datetime) -> bool:
+    """lease가 기록되어 있고 지났는가. lease가 없는 attempt는 실행 heartbeat로만 판정한다."""
+    return attempt.lease_until is not None and _aware(attempt.lease_until) < now
 
 
 def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
     """고아 작업을 PENDING으로. 남은 활성 attempt는 실패로 정리하고 죽은 실행도 기록한다."""
     session.execute(
         update(Attempt)
-        .where(Attempt.task_id == task.id, Attempt.status.in_(("intent", "running")))
+        .where(Attempt.task_id == task.id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
         .values(status="failed", error="orphaned (실행 루프 heartbeat 끊김)", ended_at=utcnow())
     )
     if task.owner_run_id is not None:
@@ -1733,15 +1754,42 @@ def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
 def recover_orphans(
     session: Session, project_id: int, run_lease_sec: float = DEFAULT_RUN_LEASE_SEC
 ) -> list[int]:
-    """실행 루프가 죽어 진행 중 상태에 남은 작업을 PENDING으로 복구한다 (AF-10, AC-10.2)."""
+    """실행 루프가 죽어 진행 중 상태에 남은 작업을 PENDING으로 복구한다 (AF-10, AC-10.2).
+
+    1) lease가 지난 활성 attempt는 작업 상태와 무관하게 고아로 식별해 실패로 닫는다. 남겨 두면
+       (작업, 역할) 고유 제약 때문에 다음 실행이 같은 역할의 attempt를 만들지 못한다.
+    2) 진행 중 작업은 소유 실행의 heartbeat가 끊겼거나 lease가 지난 attempt가 있으면 고아다.
+       attempt lease는 실행 heartbeat가 함께 늘리므로, lease가 지났다는 것은 그 실행의
+       heartbeat가 멈췄다는 뜻이다.
+    """
     baseline_id = approved_baseline_id(session, project_id)
+    now = utcnow()
+    expired_tasks: set[int] = set()
+    for orphan in session.scalars(
+        select(Attempt)
+        .join(Task, Task.id == Attempt.task_id)
+        .where(Task.baseline_id == baseline_id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+    ):
+        if _lease_expired(orphan, now):
+            orphan.status = "failed"
+            orphan.error = "orphaned (attempt lease 만료)"
+            orphan.ended_at = now
+            expired_tasks.add(orphan.task_id)
+            payload = json.dumps({"attempt_id": orphan.id, "role": orphan.role})
+            session.add(
+                Event(task_id=orphan.task_id, event_type="attempt_orphaned", payload_json=payload)
+            )
+    session.flush()
     recovered: list[int] = []
     for task in session.scalars(
         select(Task).where(
             Task.baseline_id == baseline_id, Task.status.in_([s.value for s in IN_FLIGHT])
         )
     ):
-        if not _owner_alive(session, task, run_lease_sec):
+        if task.id in expired_tasks:
+            _recover_one(session, task, {"reason": "고아 작업 복구 (attempt lease 만료)"})
+            recovered.append(task.id)
+        elif not _owner_alive(session, task, run_lease_sec):
             _recover_one(session, task, {"reason": "고아 작업 복구 (heartbeat 끊김)"})
             recovered.append(task.id)
     session.flush()

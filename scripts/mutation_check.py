@@ -963,6 +963,30 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            pass",
         "AF10 선점 뒤 소유권 표시 생략",
     ),
+    (
+        RUNNER,
+        "        if _lease_expired(orphan, now):\n",
+        "        if False:\n",
+        "AF10 lease 만료 attempt를 고아로 보지 않음",
+    ),
+    (
+        RUNNER,
+        "        if task.id in expired_tasks:\n",
+        "        if False:\n",
+        "AF10 lease 만료 작업을 복구하지 않음",
+    ),
+    (
+        RUNNER,
+        "                lease_until=utcnow() + timedelta(seconds=self._config.lease_sec),\n",
+        "",
+        "AF10 의도 기록에 lease 없음",
+    ),
+    (
+        RUNNER,
+        "                self.heartbeat_failures += 1\n",
+        "                raise\n",
+        "K30 heartbeat 예외로 루프 종료",
+    ),
 ]
 
 
