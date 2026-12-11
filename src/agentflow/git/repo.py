@@ -47,6 +47,9 @@ ALWAYS_FORBIDDEN = [
     "**/pytest.toml", "**/.pytest.toml", "**/.pytest.ini",
     "**/ruff.toml", "**/.ruff.toml", "**/pyrightconfig.json", "**/.bandit",
     "**/sitecustomize.py", "**/usercustomize.py", "**/*.pth",
+    # 에이전트 CLI 설정. 훅과 MCP 서버로 명령을 실행시킬 수 있다 (K29, 18회차 A).
+    # 어댑터도 이 설정을 읽지 않게 막지만(--setting-sources), 수정본은 게이트에서 실패시킨다
+    "**/.claude/**", "**/.claude", "**/.mcp.json", "**/.codex/**", "**/.codex",
 ]  # fmt: skip
 
 

@@ -929,6 +929,21 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         '"--no-cache", ".")',
         "R17 Ruff가 .ignore를 따라 파일을 건너뜀",
     ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        '            "--setting-sources", "user",\n',
+        "",
+        "K29 Claude가 작업 공간의 훅 설정을 읽음",
+    ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        '            "--strict-mcp-config",\n',
+        "",
+        "K29 Claude가 작업 공간의 MCP 설정을 읽음",
+    ),
+    (REPO, '"**/.claude/**", ', "", "K29 .claude 설정 변경 허용"),
+    (REPO, '"**/.mcp.json", ', "", "K29 .mcp.json 변경 허용"),
+    (REPO, '"**/.codex/**", ', "", "K29 .codex 설정 변경 허용"),
 ]
 
 

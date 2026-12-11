@@ -96,6 +96,11 @@ class ClaudeCodeAdapter:
             "--tools", policy.tools,
             "--permission-mode", policy.permission_mode,
             "--append-system-prompt", policy.charter,
+            # 작업 공간의 프로젝트 설정(.claude/settings*.json)과 .mcp.json을 읽지 않는다.
+            # -p 모드에서도 프로젝트 훅과 MCP 서버 명령이 실행되어, 구현 에이전트가 심은
+            # 설정이 Bash 금지를 우회한다 (2026-12-11 실제 동작 확인, claude 2.1.345, K29)
+            "--setting-sources", "user",
+            "--strict-mcp-config",
         ]  # fmt: skip
         if request.model:
             argv += ["--model", request.model]
