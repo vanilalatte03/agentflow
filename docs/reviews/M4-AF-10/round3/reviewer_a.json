@@ -1,0 +1,79 @@
+{
+  "_meta": {
+    "commit_sha": "a3cbcc1ea481d431848dee1e1f2ab606ffed27dc",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 30,
+    "duration_ms": 239179,
+    "estimated_list_cost_usd": 1.608822,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M4-AF-10",
+    "commit_sha": "a3cbcc1ea481d431848dee1e1f2ab606ffed27dc",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 942,
+        "description": "재시도 중 READY 구간에서 살아 있는 실행의 작업을 다른 실행이 가져갈 수 있다. _retry_or_block(980-1006)은 RETRY_WAIT→READY를 커밋하지만 owner_run_id는 그대로 A로 남긴다. A가 다음 _claim 트랜잭션을 열기 전, 별도 프로세스의 실행 B는 이 작업을 _next_ready(470)로 고르고 _claim(942-947, 조건은 status=READY뿐이고 소유자는 보지 않음)으로 선점할 수 있다. 그러면 A의 _claim은 펜스(_FencedSessions.begin 132-133)에서 OwnershipLostError가 나고, run_task(502-504)가 실행 A 전체를 회수해 failed로 끝낸다. 동시에 실행되는 run은 여전히 하나라서 AC-10.3 문구는 지켜진다. 다만 _next_ready와 _retry_or_block(985)은 '살아 있는 실행의 재시도 대기는 건드리지 않는다'는 의도로 짜였는데, READY 상태로 넘어가는 순간 그 보호가 사라진다. 정상 동작 중인 실행이 이유 없이 죽는 셈이라 일관성이 깨진다.",
+        "evidence": "_claim: update(Task).where(Task.id == task_id, Task.status == READY).values(owner_run_id=run_id) — owner_run_id 조건 없음. _retry_or_block: apply_event(RETRY)로 READY, owner_run_id 유지.",
+        "suggested_test": "실행 A에서 작업을 RETRY_WAIT(owner=A)로 둔 뒤 _retry_or_block 직후 다른 엔진의 실행 B가 _claim을 부르면 B가 지는지(또는 A가 회수되지 않는지) 확인한다. 수정은 _claim 조건에 (owner_run_id IS NULL OR owner_run_id = :run_id) 추가, 또는 RETRY와 START를 한 트랜잭션으로 묶는 방식.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/procguard.py",
+        "line": 22,
+        "description": "오케스트레이터가 죽지 않고 일시 정지(Ctrl+Z/SIGTSTP, SIGSTOP, 디버거)된 경우, 에이전트 자식 프로세스는 계속 돌면서 새 실행과 같은 worktree에서 겹친다. 자식은 새 세션(start_new_session)으로 뜨므로 터미널의 SIGTSTP를 받지 않는다. PR_SET_PDEATHSIG는 부모가 죽을 때만 발동한다. heartbeat 취소(_heartbeat 456-457 → _revoke 397)는 정지된 부모 안에서 돌기 때문에 실행되지 않는다. 120초(DEFAULT_RUN_LEASE_SEC) 뒤 다른 실행이 recover_orphans로 작업을 회수하고, prepare(repo.py 338-348)로 같은 작업 worktree를 재사용해 구현 에이전트를 띄운다. 그 결과 두 에이전트가 한 작업 공간에 동시에 쓰고, B의 스냅샷(repo.py 388 `git add -A`)에 A 에이전트의 변경이 섞일 수 있다. DB 펜싱은 A의 기록만 막고 파일 쓰기는 막지 못한다. AC-10.3 v5 문구(선점, 기록)는 지켜지지만, D13이 고치기로 한 '실제 중복 실행'에 해당하는 경로다. 일시 정지가 필요해 빈도는 낮다고 본다.",
+        "evidence": "procguard.py: PR_SET_PDEATHSIG만 사용. runner.py 1910-1917 _owner_alive는 heartbeat 나이만 본다. worktree는 작업마다 하나(repo.py 329-331).",
+        "suggested_test": "실행 A의 구현 호출 중 오케스트레이터에 SIGSTOP을 보내고 lease를 넘긴 뒤 실행 B를 시작한다. 이때 A의 에이전트 프로세스가 살아 있는 동안 B가 같은 worktree에서 구현을 시작하지 않는지 확인한다. 대안으로 worktree별 flock(A 프로세스가 잡고 있으면 B는 대기하거나 차단)이나 자식이 부모 heartbeat를 감시하는 방식이 있다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1597,
+        "description": "intent 통합 마커로 보류된 작업은 사람이 풀어도 다시 보류된다. 빠져나올 경로가 없다. _resume_integration은 intent 마커를 보면 hold로 차단한다. 그런데 unblock_task/release_hold(planning.py 191-235)는 Integration 행을 건드리지 않는다. 그래서 풀면 READY → 선점 → 같은 intent 마커 → 다시 hold가 반복된다. 마커를 확정(integrated/폐기)하는 API나 함수가 코드 어디에도 없다(api/app.py 포함). 재통합을 하지 않으므로 AC-10.4는 지킨다. 다만 PRD §5 '사람 검토로 보낸다'의 사람 쪽 출구가 없다. 추적표 K36에 알려진 이슈로 등록되어 있음을 확인했다.",
+        "evidence": "Integration 갱신은 runner.py 1528-1575, 1637-1653에만 있다. planning.unblock_task는 hold_reason만 지운다.",
+        "suggested_test": "intent 마커로 hold된 작업을 unblock_task한 뒤 다시 실행했을 때 같은 사유로 다시 hold되는지(현재 동작) 고정하고, 마커 확정 함수를 추가한 뒤에는 통과하는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1459,
+        "description": "품질 검사(외부 subprocess)는 실행 전에 의도를 기록하지 않는다. _validate는 run_checks를 곧바로 부르고, 결과는 끝난 뒤 Verification 행으로만 남긴다(_store_check_results). AC-10.1의 '외부 실행 전에 attempt 의도를 먼저 커밋'을 글자 그대로 읽으면 검사도 포함될 수 있다. 다만 Attempt 모델과 PRD §8 정의는 에이전트 호출 중심이고, 검사는 새 복사본에서 도는 부작용 없는 재실행이라 중복 피해는 없다. 그래서 위반으로 단정하지 않는다(확신 낮음). SIGKILL 'check' 지점 시험(test_m4_af10_sigkill.py 63)도 DB가 아니라 표식 파일로 도달을 확인한다. 추적표 K36에 이미 기록되어 있다.",
+        "evidence": null,
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 2003,
+        "description": "고아 판정 기준이 회수하는 쪽 설정에 달려 있다. recover_orphans/_owner_alive는 회수하는 실행의 run_lease_sec로 남의 실행 생존을 판정하고, heartbeat_sec < run_lease_sec/2 같은 설정 검증은 RunnerConfig 어디에도 없다. 그래서 짧은 run_lease_sec(예: 1초)로 시작한 실행은 heartbeat 15초인 살아 있는 실행의 작업을 즉시 회수한다. 또 고아 식별은 run_project 시작 때 한 번뿐이고 승인된 기준선 작업의 attempt만 본다(1979-1983). 대체된 기준선 작업의 활성 attempt는 영원히 남는다.",
+        "evidence": null,
+        "suggested_test": "RunnerConfig 생성 시 heartbeat_sec >= run_lease_sec/2면 거절하는지, 서로 다른 run_lease_sec를 쓰는 두 실행에서 살아 있는 실행이 회수되지 않는지 확인한다.",
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}

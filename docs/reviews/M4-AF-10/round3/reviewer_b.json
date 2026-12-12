@@ -1,0 +1,85 @@
+{
+  "_meta": {
+    "commit_sha": "a3cbcc1ea481d431848dee1e1f2ab606ffed27dc",
+    "adapter": "codex_cli",
+    "models": [
+      "unknown"
+    ],
+    "cross_model": true,
+    "tools": "codex exec --sandbox read-only",
+    "codex_usage_tokens": {
+      "input_tokens": 318479,
+      "cached_input_tokens": 259456,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 2908,
+      "reasoning_output_tokens": 280
+    },
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": null,
+    "duration_ms": 72417,
+    "estimated_list_cost_usd": "unknown",
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_b",
+    "task_id": "M4-AF-10",
+    "commit_sha": "a3cbcc1ea481d431848dee1e1f2ab606ffed27dc",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AC-10.1",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1459,
+        "description": "품질 검사 외부 프로세스에 대해 실행 전 attempt 의도를 커밋하지 않는다. 검사 결과도 전체 검사 루프가 끝난 뒤 일괄 저장하므로, 앞선 검사가 종료돼도 다음 검사 도중 강제 종료되면 그 결과의 DB 기록이 남지 않는다.",
+        "evidence": "runner.py:1059–1096과 1122–1155에서 에이전트 호출은 의도와 종료 결과를 별도 트랜잭션으로 저장한다. 검사 경로는 runner.py:1459에서 외부 실행을 시작하고 1463에서 처음으로 수집한 결과를 저장한다.",
+        "suggested_test": "검사 프로세스가 진입할 때 별도 DB 연결로 커밋된 attempt 의도를 조회하고, 첫 검사가 끝난 뒤 두 번째 검사 중 SIGKILL을 보내 첫 검사의 종료 결과가 DB에 남는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-10.3",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 2001,
+        "description": "회수된 실행의 외부 호출이 끝나기 전에 새 실행이 같은 작업의 외부 호출을 시작할 수 있다.",
+        "evidence": "runner.py:1995–2005는 attempt lease 또는 실행 heartbeat가 만료되면 기존 호출의 종료 확인 없이 소유권을 회수한다. 기존 실행은 다음 heartbeat에서 소유권 상실을 확인한 뒤 취소한다(runner.py:395–397, 430–459). lease 자기 차단도 heartbeat 루프가 돌아야 작동한다. 예를 들어 이전 오케스트레이터가 정지해 있고 그 자식은 살아 있는 동안 새 오케스트레이터가 lease 만료를 기준으로 회수하면, 새 실행은 이전 자식이 여전히 실행 중인 상태에서 같은 작업을 시작할 수 있다. 부분 고유 인덱스(schema.py:180–185)는 회수 시 실패로 바뀐 attempt의 외부 프로세스까지 제어하지 않는다.",
+        "suggested_test": "외부 작업이 실행 중인 오케스트레이터만 정지시키고 별도 프로세스에서 lease 만료 뒤 복구한다. 이전 외부 작업이 살아 있는 동안 새 실행이 같은 작업의 외부 호출을 시작하지 않는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-10.3",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 981,
+        "description": "재시도 대기 경로에서 선점하지 못한 실행이 작업 행을 변경한다. 소유자가 없는 재시도 대기 작업은 선점 전에 상태와 재시도 기록까지 바뀔 수 있다.",
+        "evidence": "runner.py:509–521은 `_retry_or_block`을 조건부 선점과 쓰기 펜스 설정 전에 호출한다. `_retry_or_block`은 소유자를 검사하기 전에 `updated_at`을 갱신하고, 다른 소유자를 발견해 반환해도 트랜잭션을 커밋한다(980–987). 소유자가 없으면 재시도 횟수와 상태 전이 이벤트를 먼저 커밋하므로(988–1006), 다른 실행이 뒤이어 선점을 먼저 성공하면 선점에 진 실행의 변경이 남는다. 기존 재시도 경쟁 테스트는 타임스탬프와 소유자가 없는 재시도 경합을 확인하지 않는다(test_m4_af10_round2_fixes.py:273–291).",
+        "suggested_test": "다른 실행이 소유한 RETRY_WAIT 작업에 `run_task`를 호출해 작업 행 전체가 동일한지 확인한다. 이어 소유자 없는 RETRY_WAIT 작업에서 두 실행을 경합시켜 선점에 진 실행이 상태, 재시도 횟수, 이벤트를 변경하지 못하는지 확인한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-10.5",
+        "file": "tests/integration/test_m4_af10_sigkill.py",
+        "line": 122,
+        "description": "다섯 지점의 SIGKILL 시험은 실행 heartbeat를 통한 복구와 통합 마커 재개를 다루지만, attempt lease 만료에 따른 고아 식별이나 재시작 시 동시 선점 방지를 입증하지 못한다. 읽기 전용 스냅샷에서 이 시험을 재실행하지 않았으며, 기준 충족 여부는 코드와 테스트 단언으로 판단했다.",
+        "evidence": "자식은 attempt lease 기본값 1500초를 사용하고(crash_child_points.py:88–93, runner.py:159), 테스트는 1.2초 대기한 뒤 run lease 1초인 실행 하나만 시작한다(test_m4_af10_sigkill.py:122–130). 고아 검사도 오류의 `orphaned` 문자열만 확인하고(139–145), `task_start` 누적 개수는 실행이 겹치지 않았음을 입증하지 못한다(160–161). AC-10.2의 lease 만료 분기는 별도 테스트에서 확인된다(test_m4_af10_leases.py:52–68). AC-10.4의 `intent` 보류와 `integrated` 재개는 재시작 후 통합 호출이 0회라는 단언으로 확인된다(test_m4_af10_sigkill.py:150–159).",
+        "suggested_test": "SIGKILL 후 attempt lease가 먼저 만료되고 run heartbeat는 유효한 시점에 복구해 `attempt_orphaned` 이벤트를 확인한다. 같은 DB에 재시작 실행 둘을 동시에 진입시켜 한 실행만 선점하고 다른 실행은 작업 기록을 변경하지 못하는지 확인한 뒤, 실행 로그를 보존한다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "high",
+        "requirement_id": "AC-10.5",
+        "file": "src/agentflow/procguard.py",
+        "line": 25,
+        "description": "Linux에서도 SIGKILL 후 외부 CLI나 검사 프로세스가 만든 손자 프로세스가 살아남아 재시작한 작업과 겹칠 수 있다.",
+        "evidence": "`PR_SET_PDEATHSIG`는 훅을 실행한 직계 자식에 설정되며, 그 자식이 fork한 프로세스에는 상속되지 않는다. 따라서 오케스트레이터에 SIGKILL을 보내도 이 코드가 죽이는 것은 직계 자식이다. 기존 사망 테스트는 직계 자식의 종료만 확인한다(test_m4_af10_round2_fixes.py:167–187).",
+        "suggested_test": "CLI 또는 검사가 생존을 표시하는 손자 프로세스를 띄운 뒤 오케스트레이터를 SIGKILL한다. 같은 DB에서 작업을 재시작하고, 새 외부 호출이 시작되기 전에 이전 프로세스 트리가 종료됐는지 확인한다.",
+        "violates_acceptance_criteria": true
+      }
+    ]
+  }
+}
