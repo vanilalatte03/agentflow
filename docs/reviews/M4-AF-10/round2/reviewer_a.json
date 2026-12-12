@@ -1,0 +1,69 @@
+{
+  "_meta": {
+    "commit_sha": "fa291b8f1dfbac8f6a45b58bde51e86ae7ba9c9c",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 16,
+    "duration_ms": 138868,
+    "estimated_list_cost_usd": 0.9101790000000001,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M4-AF-10",
+    "commit_sha": "fa291b8f1dfbac8f6a45b58bde51e86ae7ba9c9c",
+    "verdict": "changes_requested",
+    "findings": [
+      {
+        "severity": "high",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1916,
+        "description": "recover_orphans()는 확인한 시점과 쓰는 시점이 다르다(TOCTOU). 그래서 동시에 시작한 두 실행 중 하나가 오래된 읽기를 근거로, 다른 실행이 방금 정상 선점한 작업의 소유권과 attempt를 빼앗는다. 이 코드는 다른 곳(_FencedSessions.begin 130행, _mark_verified 1593행, _retry_or_block 957행, invalidate_task 1826행)에서 '첫 문장을 쓰기로 해 잠금을 먼저 잡는다'는 원칙을 지킨다. recover_orphans는 SELECT(approved_baseline_id, 활성 Attempt, IN_FLIGHT Task, _owner_alive의 Run)로 시작한다. run_project(338행)는 fence가 None인 상태에서 이 함수를 호출하므로 앞선 쓰기도 없다. db.py에는 isolation_level이나 BEGIN을 설정하는 코드가 없다(grep으로 확인). pysqlite의 기본(legacy) 트랜잭션 제어는 DML 직전에야 BEGIN을 보낸다. 따라서 이 SELECT들은 트랜잭션 밖에서 실행되고, 잠금은 _recover_one의 첫 UPDATE(1900행)에서야 잡힌다. 경로는 다음과 같다. (1) 실행 A가 SIGKILL로 죽은 뒤 실행 R1과 R2가 동시에 시작한다. (2) 둘 다 작업 T를 RUNNING, owner=A, heartbeat 끊김으로 읽는다. (3) R1이 복구를 커밋하고(T→PENDING→READY) _claim으로 T를 선점해 owner=R1, RUNNING이 된다. 이어 구현 attempt의 intent/running을 커밋하고 외부 호출을 시작한다. (4) R2가 잠금을 얻어 _recover_one을 실행한다. 1900행의 UPDATE는 task_id와 활성 상태만으로 거르므로 R1의 새 활성 attempt를 'orphaned'로 닫는다. 세션에 남은 오래된 task.status('running')로 apply_event(ORPHAN_RECOVERED)를 실행하는데, DB의 실제 OLD.status도 running이라 trg_task_status_transition을 통과한다. 그 결과 owner_run_id=None, PENDING이 되고, 같은 트랜잭션의 refresh_readiness(340행)로 READY가 된다. (5) R2가 T를 선점하고 구현 에이전트를 호출한다. 이때 R1의 attempt는 이미 failed라 ux_one_active_attempt_per_task_role 제약이 막지 못한다. R1의 외부 프로세스는 R1의 heartbeat가 소유자 변경을 감지해 취소할 때까지(heartbeat_sec 기본 15초) 계속 돈다. 그동안 같은 작업에서 두 실행의 구현 에이전트가 함께 돈다. 이는 AC-10.3 v5의 '선점하지 못한 실행은 그 작업의 상태와 기록을 바꾸지 못한다'와 '한 작업을 동시에 실행하는 실행은 하나뿐'을 어긴다. AC-10.5의 '강제 종료 후 재시작'에서 실행 두 개가 함께 시작하면 그대로 일어나는 경로다. 실제로 재현해 보지는 않았다. pysqlite의 BEGIN 지연 동작과 코드 경로를 근거로 한 판단이다.",
+        "evidence": "runner.py:336-340 (fence 없는 sf.begin에서 recover_orphans), 1927-1956 (SELECT 먼저, 판단은 세션 캐시 값으로), 1900-1904 (task_id 기준 활성 attempt 일괄 실패 처리), 1911-1912 (owner 해제와 오래된 status 기반 전이); db.py:28-36 (트랜잭션 시작 방식 설정 없음). 대조: _FencedSessions.begin 130행과 invalidate_task 1826-1827행은 쓰기를 먼저 하고 expire_all을 호출한다.",
+        "suggested_test": "두 엔진(별도 연결)으로 죽은 실행 A가 소유한 RUNNING 작업을 만든다. R2의 recover_orphans가 Task를 읽은 직후에 끼어들 지점(Event 훅이나 monkeypatch)을 만들고, 그 사이 R1이 recover_orphans, _claim, intent attempt 커밋을 마치게 한다. 그 뒤 R2의 복구가 끝나도 T의 owner_run_id==R1이고, R1의 attempt가 활성 상태로 남는지 단언한다. 수정 방향: recover_orphans 시작 시 쓰기 문장으로 잠금을 먼저 잡고 expire_all을 호출한다. 또는 _recover_one을 'WHERE id=? AND owner_run_id IS ? AND status=?' 조건부 UPDATE로 바꾼다.",
+        "violates_acceptance_criteria": true
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1524,
+        "description": "Integrator.integrate()가 False를 반환하지 않고 예외를 던지면 잡는 곳이 없다. intent 마커가 남은 채 예외가 run_task를 거쳐(484행은 OwnershipLostError만 잡는다) run_project를 빠져나가므로 _finish_run(356행)이 실행되지 않는다. 그 결과 작업은 RUNNING, 실행은 'running'으로 남는다. 다음 실행이 run_lease_sec(120초) 뒤 고아로 복구하고 intent 마커를 사람 확인(hold)으로 넘기므로 중복 통합은 없다(AC-10.4는 유지). 다만 같은 프로세스 안에서 일어난 확정적 실패를 크래시처럼 처리하는 셈이다. 실제 Git 통합기(M2 이후)는 GitError를 던질 수 있다.",
+        "evidence": "runner.py:1524 `ok = await self._integrator.integrate(ctx.key, sha)`에 try가 없다. run_task 484-487행은 OwnershipLostError만 처리한다.",
+        "suggested_test": "integrate가 RuntimeError를 던지는 Integrator로 run_project를 실행한다. 실행 기록이 종료 상태가 되고, 작업이 hold 또는 차단으로 기록되며, 마커가 intent로 남는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1070,
+        "description": "_call_agent의 CancelledError 처리부는 attempt를 failed로 닫는 쓰기를 펜싱된 세션으로 한다. 소유권을 잃어 취소된 경우에는 이 쓰기가 OwnershipLostError로 실패하고 CancelledError 대신 그 예외가 전파된다. 지금은 소유권 상실이 항상 _recover_one을 거치고, _recover_one이 활성 attempt를 먼저 닫으므로 실제 문제는 없다. 하지만 소유권이 다른 경로로 바뀌면 attempt가 lease_sec(1500초) 동안 활성으로 남아, 같은 역할의 새 attempt 삽입이 IntegrityError로 실패할 수 있다. 회수된 실행 자신의 attempt를 닫는 쓰기는 attempt 행 기준의 조건부 갱신으로 하는 편이 견고하다. 이 판단은 확실하지 않다.",
+        "evidence": null,
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 427,
+        "description": "_heartbeat에서는 _lost_reason의 SELECT가 트랜잭션 밖에서 읽힌다(pysqlite는 BEGIN을 지연한다). 그래서 확인과 Run.heartbeat_at, attempt lease 갱신이 원자적이지 않다. 그 사이 다른 실행이 이 실행을 회수하면, failed로 표시된 Run의 heartbeat_at이 갱신될 수 있다. attempt 갱신은 활성 상태로 거르므로 영향이 작다. 첫 문장을 Run 행 조건부 UPDATE(status='running')로 바꾸면 깔끔해진다.",
+        "evidence": null,
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
