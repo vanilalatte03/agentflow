@@ -3,7 +3,7 @@
 - A1, B4: 소유권을 잃은 실행은 진행 중인 외부 호출을 끊고, 다른 작업도 더 선점하지 않는다.
   회수로 기록된 failed 상태를 덮어쓰지 않는다.
 - A2: 리뷰 중 소유권을 잃으면 리뷰 오류로 바꿔 검사까지 돌리지 않는다.
-- A4: 선행이 바뀌어 superseded가 된 같은 SHA는 표시만 바꿔 되살리지 않고 다시 통합한다.
+- A4: superseded가 된 같은 SHA는 표시만 바꿔 되살리지 않는다 (2회차에 기대 변경, 아래 주석).
 - B6: 리뷰 A와 B는 실제로 겹쳐 실행되고, 그동안 두 역할의 활성 attempt가 함께 있다.
 """
 
@@ -23,7 +23,7 @@ from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
 from agentflow.domain.plan import TaskSpec
 from agentflow.orchestration.runner import RunnerConfig, TaskRunner, recover_orphans
 from agentflow.persistence.db import make_engine, make_session_factory
-from agentflow.persistence.schema import Attempt, Event, Integration, Run, Task
+from agentflow.persistence.schema import Attempt, Event, Run, Task
 from agentflow.quality.checks import CheckSpec
 from conftest import PASSING_CHECK, implementer_ok, requirement_specs, review, seed
 
@@ -178,34 +178,8 @@ async def test_ownership_lost_during_review_runs_no_checks(
         assert len(lost) == 1
 
 
-class CountingIntegrator:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def integrate(self, task_key: str, commit_sha: str) -> bool:
-        self.calls += 1
-        return True
-
-
-async def test_superseded_marker_with_same_sha_is_integrated_again(
-    sf: sessionmaker[Session], tmp_path: Path
-) -> None:
-    """AC-10.4 (1회차 A4): 선행이 바뀌어 superseded가 된 같은 SHA는 다시 통합한다.
-    integrated나 verified로 남은 같은 SHA는 다시 통합하지 않는다 (기존 시험이 확인)."""
-    seeded = seed(sf)
-    tid = seeded.task_ids["T-001"]
-    integrator = CountingIntegrator()
-    runner = make_runner(sf, tmp_path, {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
-    runner._integrator = integrator  # pyright: ignore[reportPrivateUsage]
-    run_id = runner.start_run(seeded.project_id)
-    with sf.begin() as s:
-        s.add(Integration(task_id=tid, commit_sha="same", state="superseded", run_id=run_id))
-    ctx = runner._load_context(tid)  # pyright: ignore[reportPrivateUsage]
-    ok = await runner._integrate(run_id, ctx, "same", True, {})  # pyright: ignore[reportPrivateUsage]
-    assert ok and integrator.calls == 1
-    with sf() as s:
-        markers = s.scalars(select(Integration).where(Integration.task_id == tid)).all()
-        assert [(m.commit_sha, m.state) for m in markers] == [("same", "integrated")]
+# superseded 마커 시험은 2회차에서 기대가 바뀌어 test_m4_af10_round2_fixes.py로 옮겼다.
+# 1회차 A4(되살리기 금지)와 2회차 B(같은 SHA 재통합 금지)를 함께 지키도록 통합 실패로 돌린다.
 
 
 @dataclass

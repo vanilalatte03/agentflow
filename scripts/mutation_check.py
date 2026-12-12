@@ -209,8 +209,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if current is not TaskStatus.READY:\n",
-        "            if False:\n",
+        ".where(Task.id == task_id, Task.status == TaskStatus.READY.value)\n",
+        ".where(Task.id == task_id)\n",
         "작업 선점 재확인 제거",
     ),
     # v2 리뷰 4회차 수정 사항
@@ -959,11 +959,18 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if current is not TaskStatus.READY:\n                return current, False\n",
-        "            if current is not TaskStatus.READY:\n                return current, True\n",
+        "            if won is None:\n"
+        "                return TaskStatus(s.get_one(Task, task_id).status), False\n",
+        "            if won is None:\n"
+        "                return TaskStatus(s.get_one(Task, task_id).status), True\n",
         "AF10 선점에 진 실행도 진행",
     ),
-    (RUNNER, "    task.owner_run_id = None\n", "", "AF10 고아 복구가 소유권을 회수하지 않음"),
+    (
+        RUNNER,
+        "    task.owner_run_id = None\n    apply_event",
+        "    apply_event",
+        "AF10 고아 복구가 소유권을 회수하지 않음",
+    ),
     (
         RUNNER,
         "            _FENCE.set((run_id, task_id))",
@@ -1080,11 +1087,60 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        '                    run_id=run_id,\n                    event_type="ownership_lost",',
-        "                    run_id=run_id,\n"
-        "                    task_id=task_id,\n"
-        '                    event_type="ownership_lost",',
+        "                        run_id=run_id,\n"
+        '                        event_type="ownership_lost",',
+        "                        run_id=run_id,\n"
+        "                        task_id=task_id,\n"
+        '                        event_type="ownership_lost",',
         "AF10R1 소유권 상실을 작업 기록에 남김",
+    ),
+    (
+        RUNNER,
+        "    take_write_lock(session)\n",
+        "",
+        "AF10R2 복구가 읽은 뒤에야 잠금",
+    ),
+    (
+        RUNNER,
+        '                    lost = "heartbeat 갱신 실패로 lease 절반 경과, 스스로 멈춤"\n',
+        "                    pass\n",
+        "AF10R2 lease 자기 차단 없음",
+    ),
+    (
+        "src/agentflow/procguard.py",
+        "    libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)\n",
+        "    pass\n",
+        "AF10R2 부모 사망 신호 미설정",
+    ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        "                preexec_fn=die_with_parent_hook(),",
+        "                preexec_fn=None,",
+        "AF10R2 Claude CLI에 부모 사망 보호 없음",
+    ),
+    (
+        "src/agentflow/agents/codex.py",
+        "                    preexec_fn=die_with_parent_hook(),",
+        "                    preexec_fn=None,",
+        "AF10R2 Codex CLI에 부모 사망 보호 없음",
+    ),
+    (
+        CHECKS,
+        "            preexec_fn=die_with_parent_hook(),",
+        "            preexec_fn=None,",
+        "AF10R2 검사에 부모 사망 보호 없음",
+    ),
+    (
+        RUNNER,
+        "            if task.owner_run_id not in (None, run_id):\n",
+        "            if False:\n",
+        "AF10R2 다른 실행의 재시도 대기 변경",
+    ),
+    (
+        RUNNER,
+        "            task.owner_run_id = None\n",
+        "",
+        "AF10R2 죽은 실행의 재시도 대기 소유권 유지",
     ),
 ]
 

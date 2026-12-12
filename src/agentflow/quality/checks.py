@@ -18,6 +18,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from agentflow.procguard import die_with_parent_hook
+
 MAX_OUTPUT_BYTES = 64 * 1024
 
 
@@ -93,6 +95,7 @@ async def run_check(spec: CheckSpec, cwd: Path, log_dir: Path | None = None) -> 
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,  # 시간 초과 시 손자 프로세스까지 정리하기 위함
+            preexec_fn=die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 2회차)
         )
     except (OSError, ValueError) as exc:
         # 없는 경로뿐 아니라 실행 권한 없음 등 실행 자체가 안 되는 경우도 도구 없음이다.

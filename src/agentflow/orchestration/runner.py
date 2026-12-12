@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import false, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from agentflow.agents.base import AgentAdapter, OutputValidationError, validate_output
@@ -389,19 +389,23 @@ class TaskRunner:
             return
         self._revoked.add(run_id)
         active = self._active.get(run_id)
-        with self._sf.begin() as s:
-            if task_id is None and active is not None:
-                task_id = active[0]
-            payload = {"reason": reason, "task_id": task_id}
-            s.add(
-                Event(
-                    run_id=run_id,
-                    event_type="ownership_lost",
-                    payload_json=json.dumps(payload, ensure_ascii=False),
+        if task_id is None and active is not None:
+            task_id = active[0]
+        try:
+            # DB가 실패해서 멈추는 경우에도 취소는 해야 한다. 기록 실패는 멈춤을 막지 않는다
+            if active is not None:
+                active[2].cancel()
+            with self._sf.begin() as s:
+                payload = {"reason": reason, "task_id": task_id}
+                s.add(
+                    Event(
+                        run_id=run_id,
+                        event_type="ownership_lost",
+                        payload_json=json.dumps(payload, ensure_ascii=False),
+                    )
                 )
-            )
-        if active is not None:
-            active[2].cancel()
+        except Exception:
+            self.heartbeat_failures += 1
 
     def _lost_reason(self, s: Session, run_id: int) -> str | None:
         """이 실행이 소유권을 잃었으면 그 사유. 회수되어 실패로 표시됐거나, 선점한 작업의
@@ -421,6 +425,8 @@ class TaskRunner:
         회수되어 실행이 실패로 표시됐거나, 선점한 작업의 소유자가 바뀌었으면 이 실행을
         멈춘다. 펜싱은 DB 쓰기만 막으므로 외부 호출은 여기서 끊는다 (AF-10 1회차 A1, B4).
         """
+        loop = asyncio.get_running_loop()
+        last_ok = loop.time()
         while run_id not in self._revoked:
             lost: str | None = None
             try:
@@ -436,23 +442,35 @@ class TaskRunner:
                             .values(heartbeat_at=now,
                                     lease_until=now + timedelta(seconds=self._config.lease_sec))
                         )  # fmt: skip
+                        last_ok = loop.time()
             except Exception:
                 # DB 잠금 경합 등으로 한 번 실패해도 루프를 끝내지 않는다. 조용히 멈추면 살아 있는
                 # 실행이 고아로 판정되고, 끝날 때 그 예외가 _finish_run을 건너뛴다 (K30).
                 # 실패가 lease를 넘게 이어지면 고아 판정과 소유권 회수가 이 실행을 멈춘다.
                 self.heartbeat_failures += 1
+                if loop.time() - last_ok > self._config.run_lease_sec / 2:
+                    # 갱신을 못 한 채 lease의 절반이 지났다. 다른 실행이 이 실행을 죽었다고
+                    # 보고 회수하기 전에 스스로 멈춘다. 회수 뒤 두 실행의 외부 호출이 겹치지
+                    # 않게 하는 쪽은 이 실행이다 (AF-10 2회차 B, lease 자기 차단)
+                    lost = "heartbeat 갱신 실패로 lease 절반 경과, 스스로 멈춤"
             if lost is not None:
                 self._revoke(run_id, lost)
                 return
             await asyncio.sleep(self._config.heartbeat_sec)
 
     def _next_ready(self, project_id: int) -> int | None:
-        """승인된 기준선의 READY 작업만 고른다. 대체된 기준선의 작업은 실행하지 않는다."""
+        """승인된 기준선의 READY(와 소유자 없는 재시도 대기) 작업을 고른다. 대체된 기준선의
+        작업은 실행하지 않는다."""
         with self._sf() as s:
             baseline_id = approved_baseline_id(s, project_id)
             return s.scalars(
                 select(Task.id)
-                .where(Task.baseline_id == baseline_id, Task.status == TaskStatus.READY.value)
+                .where(
+                    Task.baseline_id == baseline_id,
+                    (Task.status == TaskStatus.READY.value)
+                    # 죽은 실행이 남긴 재시도 대기도 이어서 처리한다 (AF-10 2회차 B)
+                    | ((Task.status == TaskStatus.RETRY_WAIT.value) & Task.owner_run_id.is_(None)),
+                )
                 .order_by(Task.id)
             ).first()
 
@@ -917,13 +935,19 @@ class TaskRunner:
                 .values(heartbeat_at=utcnow())
                 .returning(Run.id)
             ).first()
-            current = TaskStatus(s.get_one(Task, task_id).status)
             if alive is None:  # 갱신한 행이 없으니 쓴 것도 없다
                 self._revoked.add(run_id)
-                return current, False
-            if current is not TaskStatus.READY:
-                return current, False
-            s.get_one(Task, task_id).owner_run_id = run_id
+                return TaskStatus(s.get_one(Task, task_id).status), False
+            # 작업 행의 조건부 갱신으로 선점한다 (AC-10.3 v5 문구, 2회차 B)
+            won = s.scalars(
+                update(Task)
+                .where(Task.id == task_id, Task.status == TaskStatus.READY.value)
+                .values(owner_run_id=run_id)
+                .returning(Task.id)
+            ).first()
+            s.expire_all()
+            if won is None:
+                return TaskStatus(s.get_one(Task, task_id).status), False
             return apply_event(s, run_id, task_id, TaskEvent.START), True
 
     def _save_feedback(self, task_id: int, feedback: Sequence[Finding]) -> None:
@@ -958,6 +982,9 @@ class TaskRunner:
             task = s.get_one(Task, task_id)
             if task.status != TaskStatus.RETRY_WAIT.value:
                 return TaskStatus(task.status)  # 그 사이 다른 세션이 바꿨다 (v2 리뷰 3회차)
+            if task.owner_run_id not in (None, run_id):
+                # 다른 실행의 재시도 대기다. 상태와 카운터를 건드리지 않는다 (AF-10 2회차 B)
+                return TaskStatus.RETRY_WAIT
             if not dependencies_verified(s, task_id):
                 # 선행 작업이 무효화되었다. 재시도 예산을 쓰지 않고 PENDING으로 (AC-03.4 v2).
                 apply_event(
@@ -1510,10 +1537,15 @@ class TaskRunner:
                 marker.state = "integrated"
                 return True
             if marker is not None:
-                # superseded는 선행이 바뀌어 예전 기준에서 통합한 것이다. 지금 기준에서 다시
-                # 통합한다. 표시만 바꿔 되살리지 않는다 (AF-10 1회차 A4)
-                s.delete(marker)
-                s.flush()
+                # superseded는 선행이 바뀌기 전 기준에서 이미 통합한 수정본이다. 표시만 바꿔
+                # 되살리면 새 기준에서 통합하지 않은 결과가 통과하고(1회차 A4), 다시 통합하면
+                # 같은 (작업, SHA)를 두 번 통합한다(2회차 B, AC-10.4). 둘 다 하지 않고 통합
+                # 실패로 돌려 새 수정본을 요구한다
+                s.add(
+                    Event(run_id=run_id, task_id=ctx.task_id, event_type="integration_refused",
+                          payload_json=json.dumps({"sha": sha, "reason": "superseded"}))
+                )  # fmt: skip
+                return False
             s.add(
                 Integration(
                     task_id=ctx.task_id, commit_sha=sha, state="intent", run_id=run_id,
@@ -1895,6 +1927,14 @@ def _lease_expired(attempt: Attempt, now: datetime) -> bool:
     return attempt.lease_until is not None and _aware(attempt.lease_until) < now
 
 
+def _fail_dead_owner(session: Session, task: Task) -> None:
+    if task.owner_run_id is not None:
+        run = session.get_one(Run, task.owner_run_id)
+        if run.status == "running":
+            run.status = "failed"
+            run.stopped_at = utcnow()
+
+
 def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
     """고아 작업을 PENDING으로. 남은 활성 attempt는 실패로 정리하고 죽은 실행도 기록한다."""
     session.execute(
@@ -1902,15 +1942,21 @@ def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
         .where(Attempt.task_id == task.id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
         .values(status="failed", error="orphaned (실행 루프 heartbeat 끊김)", ended_at=utcnow())
     )
-    if task.owner_run_id is not None:
-        run = session.get_one(Run, task.owner_run_id)
-        if run.status == "running":
-            run.status = "failed"
-            run.stopped_at = utcnow()
+    _fail_dead_owner(session, task)
     # 소유권을 회수한다. 죽은 것으로 판정된 실행이 실제로 살아 있어도 이후 쓰기는 실패한다
     task.owner_run_id = None
     apply_event(session, None, task.id, TaskEvent.ORPHAN_RECOVERED, payload)
     sync_requirement_statuses(session, task.id)
+
+
+def take_write_lock(session: Session) -> None:
+    """이 트랜잭션의 첫 문장으로 SQLite 쓰기 잠금을 잡는다. 갱신되는 행은 없다.
+
+    pysqlite는 DML 직전에야 BEGIN을 보내므로, 앞선 SELECT는 트랜잭션 밖의 낡은 읽기일 수 있다.
+    0행 UPDATE도 쓰기 잠금을 잡는다 (직접 확인). 잠금 뒤에는 세션에 남은 값도 버린다.
+    """
+    session.execute(update(Run).where(false()).values(status=Run.status))
+    session.expire_all()
 
 
 def recover_orphans(
@@ -1924,6 +1970,9 @@ def recover_orphans(
        attempt lease는 실행 heartbeat가 함께 늘리므로, lease가 지났다는 것은 그 실행의
        heartbeat가 멈췄다는 뜻이다.
     """
+    # 읽기 전에 쓰기 잠금을 잡는다. 동시에 재시작한 두 실행 중 하나가 오래된 읽기로, 다른
+    # 실행이 방금 선점한 작업과 새 attempt를 빼앗지 않게 한다 (AF-10 2회차 A, B)
+    take_write_lock(session)
     baseline_id = approved_baseline_id(session, project_id)
     now = utcnow()
     expired_tasks: set[int] = set()
@@ -1953,6 +2002,23 @@ def recover_orphans(
             recovered.append(task.id)
         elif not _owner_alive(session, task, run_lease_sec):
             _recover_one(session, task, {"reason": "고아 작업 복구 (heartbeat 끊김)"})
+            recovered.append(task.id)
+    # 재시도 대기 중에 죽은 실행의 작업은 상태를 그대로 두고 소유권만 거둔다. 그래야 다음
+    # 실행이 이어서 재시도한다. 살아 있는 실행의 재시도 대기는 건드리지 않는다 (2회차 B)
+    for task in session.scalars(
+        select(Task).where(
+            Task.baseline_id == baseline_id,
+            Task.status == TaskStatus.RETRY_WAIT.value,
+            Task.owner_run_id.is_not(None),
+        )
+    ):
+        if not _owner_alive(session, task, run_lease_sec):
+            _fail_dead_owner(session, task)
+            task.owner_run_id = None
+            session.add(
+                Event(task_id=task.id, event_type="retry_wait_orphan_released",
+                      payload_json=json.dumps({"reason": "재시도 대기 중 실행 중단"}))
+            )  # fmt: skip
             recovered.append(task.id)
     session.flush()
     return recovered

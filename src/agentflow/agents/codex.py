@@ -36,6 +36,7 @@ from agentflow.domain.models import (
     AgentResultStatus,
     AgentRole,
 )
+from agentflow.procguard import die_with_parent_hook
 
 _BLOCKED_HINTS = re.compile(
     r"(?i)(usage limit|rate limit|limit reached|quota|\b429\b|not logged in|codex login|"
@@ -147,6 +148,7 @@ class CodexAdapter:
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     start_new_session=True,
+                    preexec_fn=die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다
                 )
             except FileNotFoundError:
                 return self._result(AgentResultStatus.BLOCKED, None, None, "Codex CLI 없음",

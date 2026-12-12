@@ -30,6 +30,7 @@ from typing import Any, cast
 
 from agentflow.agents.redact import bounded, redact
 from agentflow.domain.models import AgentRequest, AgentResult, AgentResultStatus, AgentRole
+from agentflow.procguard import die_with_parent_hook
 
 _BLOCKED_HINTS = re.compile(
     r"(?i)(usage limit|rate limit|limit reached|quota|credit balance|"
@@ -133,6 +134,7 @@ class ClaudeCodeAdapter:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,  # 타임아웃, 중단 시 하위 프로세스까지 정리하기 위함
+                preexec_fn=die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 2회차)
             )
         except FileNotFoundError:
             return self._result(
