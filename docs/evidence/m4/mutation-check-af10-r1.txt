@@ -1,0 +1,11 @@
+R7 보안 보류 중 다른 작업 실행 | 잡힘 | E       AssertionError: 둘째 작업은 시작하지 않아야 한다
+AF10 선점에 진 실행도 진행 | 잡힘 | E       AssertionError: (['won', 'won', 'won', 'won', 'won', 'won', ...], [])
+AF10R1 소유권 상실 뒤 진행 중 호출 유지 | 잡힘 | E       AssertionError: assert (False)
+AF10R1 소유권 잃은 실행이 다음 작업 선점 | 잡힘 |         it cancels the task and raises TimeoutError.  To avoid the task
+AF10R1 회수된 실행의 선점 허용 | 잡힘 | E       AssertionError: assert ('running' == 'ready'
+AF10R1 리뷰 중 소유권 상실을 리뷰 오류로 | 잡힘 | E       AssertionError: assert not True
+AF10R1 superseded 마커를 재통합 없이 되살림 | 잡힘 | tests/integration/test_m4_af10_round1_fixes.py:205: AssertionError
+AF10R1 회수된 실행 기록 덮어씀 | 잡힘 | E           AssertionError: assert 'blocked' == 'failed'
+AF10R1 heartbeat가 소유권 상실을 확인 안 함 | 잡힘 | E       AssertionError: assert (False)
+AF10R1 소유권 상실을 작업 기록에 남김 | 잡힘 | E           AssertionError: assert not [<agentflow.persistence.schema.Event object at 0x7fd58aa10470>]
+killed 10 / 10 (AF10R1 8개와 대상 문구가 바뀐 기존 변형 2개)

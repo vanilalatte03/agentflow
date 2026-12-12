@@ -679,8 +679,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     # M3 교차 모델 리뷰 7회차 수정 사항 (docs/reviews/M3-AF-07-08-09/round7)
     (
         RUNNER,
-        "                not self._halt_on_hold(run_id, project_id)\n",
-        "                True\n",
+        "                and not self._halt_on_hold(run_id, project_id)\n",
+        "                and True\n",
         "R7 보안 보류 중 다른 작업 실행",
     ),
     (CHECKS, " and (log_dir is None or log_path is not None)", "", "R7 로그 없는 검사 통과"),
@@ -959,8 +959,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "                return current, False\n",
-        "                return current, True\n",
+        "            if current is not TaskStatus.READY:\n                return current, False\n",
+        "            if current is not TaskStatus.READY:\n                return current, True\n",
         "AF10 선점에 진 실행도 진행",
     ),
     (RUNNER, "    task.owner_run_id = None\n", "", "AF10 고아 복구가 소유권을 회수하지 않음"),
@@ -1035,6 +1035,56 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                refresh_readiness(s, s.get_one(Task, ctx.task_id).project_id)\n",
         "",
         "AF10 선행 교체 뒤 준비 상태 미갱신",
+    ),
+    (
+        RUNNER,
+        "            active[2].cancel()\n",
+        "            pass\n",
+        "AF10R1 소유권 상실 뒤 진행 중 호출 유지",
+    ),
+    (
+        RUNNER,
+        "                run_id not in self._revoked\n                and not self._halt_on_hold",
+        "                True\n                and not self._halt_on_hold",
+        "AF10R1 소유권 잃은 실행이 다음 작업 선점",
+    ),
+    (
+        RUNNER,
+        '.where(Run.id == run_id, Run.status == "running")',
+        ".where(Run.id == run_id)",
+        "AF10R1 회수된 실행의 선점 허용",
+    ),
+    (
+        RUNNER,
+        "            if lost is not None:\n                raise lost\n",
+        "",
+        "AF10R1 리뷰 중 소유권 상실을 리뷰 오류로",
+    ),
+    (
+        RUNNER,
+        'marker.state in ("integrated", "verified")',
+        'marker.state in ("integrated", "verified", "superseded")',
+        "AF10R1 superseded 마커를 재통합 없이 되살림",
+    ),
+    (
+        RUNNER,
+        '            if run.status == "running" and run_id not in self._revoked:',
+        "            if True:",
+        "AF10R1 회수된 실행 기록 덮어씀",
+    ),
+    (
+        RUNNER,
+        "                    lost = self._lost_reason(s, run_id)\n",
+        "                    lost = None\n",
+        "AF10R1 heartbeat가 소유권 상실을 확인 안 함",
+    ),
+    (
+        RUNNER,
+        '                    run_id=run_id,\n                    event_type="ownership_lost",',
+        "                    run_id=run_id,\n"
+        "                    task_id=task_id,\n"
+        '                    event_type="ownership_lost",',
+        "AF10R1 소유권 상실을 작업 기록에 남김",
     ),
 ]
 

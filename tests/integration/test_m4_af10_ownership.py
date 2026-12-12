@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -138,10 +139,15 @@ async def test_run_that_lost_ownership_cannot_write(
         impl = s.scalars(select(Attempt).where(Attempt.task_id == tid)).all()
         assert [(a.role, a.status) for a in impl] == [("implementer", "failed")]
         assert impl[0].error is not None and "orphaned" in impl[0].error
-        lost = s.scalars(
+        # 소유권 상실 기록은 작업이 아니라 실행에 남는다. 작업 기록을 바꾸지 못한다는 기준
+        # (AC-10.3 v5)을 이 기록도 지킨다 (AF-10 1회차 B5에서 시험 변경)
+        assert not s.scalars(
             select(Event).where(Event.task_id == tid, Event.event_type == "ownership_lost")
         ).all()
-    assert len(lost) == 1
+        lost = s.scalars(
+            select(Event).where(Event.run_id == run_id, Event.event_type == "ownership_lost")
+        ).all()
+    assert len(lost) == 1 and json.loads(lost[0].payload_json or "{}")["task_id"] == tid
 
 
 async def test_reclaimed_task_is_finished_by_the_new_owner_only(
@@ -188,7 +194,7 @@ async def test_reclaimed_task_is_finished_by_the_new_owner_only(
         assert [(a.role, a.status) for a in old_attempts] == [("implementer", "failed")]
         events = s.scalars(select(Event).where(Event.task_id == tid)).all()
         old_writes = [e.event_type for e in events if e.run_id == old_run]
-        assert old_writes == ["task_start", "ownership_lost"]
+        assert old_writes == ["task_start"]  # 소유권 상실은 실행에만 기록 (1회차 B5)
         integrations = s.scalars(select(Integration)).all()
         assert len(integrations) == 1
         verified = [e for e in events if e.event_type == "task_integration_passed"]

@@ -257,6 +257,10 @@ class TaskRunner:
     ) -> None:
         self._sf = _FencedSessions(session_factory)
         self.heartbeat_failures = 0
+        # 소유권을 잃은 실행. 더 선점하지 않고 진행 중인 작업도 멈춘다 (AF-10 1회차 A1, B4)
+        self._revoked: set[int] = set()
+        # 실행마다 지금 돌고 있는 작업 (작업 ID, 선점 여부를 담은 상자, asyncio 작업)
+        self._active: dict[int, tuple[int, list[bool], asyncio.Task[TaskStatus]]] = {}
         """heartbeat 기록 실패 횟수. 실패해도 루프는 계속 돈다 (K30)."""
         self._adapters = adapters
         self._config = config
@@ -340,10 +344,11 @@ class TaskRunner:
             # 보류가 하나라도 있으면 다른 작업도 git을 부르지 않게 실행을 멈춘다.
             # 사람이 풀어야 다시 돈다 (7회차 B)
             while (
-                not self._halt_on_hold(run_id, project_id)
+                run_id not in self._revoked
+                and not self._halt_on_hold(run_id, project_id)
                 and (task_id := self._next_ready(project_id)) is not None
             ):
-                await self.run_task(run_id, task_id)
+                await self._run_watched(run_id, task_id)
         finally:
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -361,25 +366,84 @@ class TaskRunner:
                 s.add(Event(run_id=run_id, event_type="run_halted_by_hold", payload_json=payload))
         return bool(held)
 
+    async def _run_watched(self, run_id: int, task_id: int) -> None:
+        """작업을 별도 asyncio 작업으로 돌려, 소유권을 잃으면 heartbeat가 취소할 수 있게 한다.
+
+        취소하면 어댑터와 검사가 하위 프로세스 그룹을 끝낸다. 그래서 회수된 작업의 외부 호출이
+        새 소유자의 호출과 겹쳐 돌지 않는다 (AF-10 1회차 B4).
+        """
+        task = asyncio.create_task(self.run_task(run_id, task_id))
+        self._active[run_id] = (task_id, [False], task)
+        try:
+            await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if run_id not in self._revoked or (current is not None and current.cancelling()):
+                raise  # 바깥에서 실행 자체를 취소했다
+        finally:
+            self._active.pop(run_id, None)
+
+    def _revoke(self, run_id: int, reason: str, task_id: int | None = None) -> None:
+        """이 실행을 멈춘다. 기록은 작업이 아니라 실행에만 남긴다 (AF-10 1회차 B5)."""
+        if run_id in self._revoked:
+            return
+        self._revoked.add(run_id)
+        active = self._active.get(run_id)
+        with self._sf.begin() as s:
+            if task_id is None and active is not None:
+                task_id = active[0]
+            payload = {"reason": reason, "task_id": task_id}
+            s.add(
+                Event(
+                    run_id=run_id,
+                    event_type="ownership_lost",
+                    payload_json=json.dumps(payload, ensure_ascii=False),
+                )
+            )
+        if active is not None:
+            active[2].cancel()
+
+    def _lost_reason(self, s: Session, run_id: int) -> str | None:
+        """이 실행이 소유권을 잃었으면 그 사유. 회수되어 실패로 표시됐거나, 선점한 작업의
+        소유자가 바뀌었으면 잃은 것이다."""
+        run = s.get_one(Run, run_id)
+        if run.status != "running":
+            return f"실행이 {run.status}로 회수됨"
+        active = self._active.get(run_id)
+        if active is not None and active[1][0]:
+            if s.get_one(Task, active[0]).owner_run_id != run_id:
+                return f"작업 {active[0]}의 소유자가 바뀜"
+        return None
+
     async def _heartbeat(self, run_id: int) -> None:
-        """실행이 살아 있음을 기록한다. 에이전트 호출 중에도 이벤트 루프에서 계속 돈다."""
-        while True:
+        """실행이 살아 있음을 기록한다. 에이전트 호출 중에도 이벤트 루프에서 계속 돈다.
+
+        회수되어 실행이 실패로 표시됐거나, 선점한 작업의 소유자가 바뀌었으면 이 실행을
+        멈춘다. 펜싱은 DB 쓰기만 막으므로 외부 호출은 여기서 끊는다 (AF-10 1회차 A1, B4).
+        """
+        while run_id not in self._revoked:
+            lost: str | None = None
             try:
                 with self._sf.begin() as s:
-                    now = utcnow()
-                    s.get_one(Run, run_id).heartbeat_at = now
-                    s.execute(
-                        update(Attempt)
-                        .where(Attempt.run_id == run_id,
-                               Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
-                        .values(heartbeat_at=now,
-                                lease_until=now + timedelta(seconds=self._config.lease_sec))
-                    )  # fmt: skip
+                    lost = self._lost_reason(s, run_id)
+                    if lost is None:  # 잃었으면 아무것도 쓰지 않는다
+                        now = utcnow()
+                        s.get_one(Run, run_id).heartbeat_at = now
+                        s.execute(
+                            update(Attempt)
+                            .where(Attempt.run_id == run_id,
+                                   Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+                            .values(heartbeat_at=now,
+                                    lease_until=now + timedelta(seconds=self._config.lease_sec))
+                        )  # fmt: skip
             except Exception:
                 # DB 잠금 경합 등으로 한 번 실패해도 루프를 끝내지 않는다. 조용히 멈추면 살아 있는
                 # 실행이 고아로 판정되고, 끝날 때 그 예외가 _finish_run을 건너뛴다 (K30).
                 # 실패가 lease를 넘게 이어지면 고아 판정과 소유권 회수가 이 실행을 멈춘다.
                 self.heartbeat_failures += 1
+            if lost is not None:
+                self._revoke(run_id, lost)
+                return
             await asyncio.sleep(self._config.heartbeat_sec)
 
     def _next_ready(self, project_id: int) -> int | None:
@@ -397,8 +461,12 @@ class TaskRunner:
             baseline_id = approved_baseline_id(s, project_id)
             statuses = set(s.scalars(select(Task.status).where(Task.baseline_id == baseline_id)))
             run = s.get_one(Run, run_id)
-            run.status = "completed" if statuses == {TaskStatus.VERIFIED.value} else "blocked"
-            run.stopped_at = utcnow()
+            if run.status == "running" and run_id not in self._revoked:
+                run.status = "completed" if statuses == {TaskStatus.VERIFIED.value} else "blocked"
+            elif run.status == "running":
+                run.status = "failed"  # 소유권을 잃고 멈췄다
+            # 회수로 이미 failed인 기록은 덮어쓰지 않는다 (AF-10 1회차 A1)
+            run.stopped_at = run.stopped_at or utcnow()
             s.add(
                 Event(
                     run_id=run_id,
@@ -415,15 +483,7 @@ class TaskRunner:
             return await self._run_task(run_id, task_id)
         except OwnershipLostError as exc:
             _FENCE.set(None)
-            with self._sf.begin() as s:
-                s.add(
-                    Event(
-                        run_id=run_id,
-                        task_id=task_id,
-                        event_type="ownership_lost",
-                        payload_json=json.dumps({"reason": str(exc)}, ensure_ascii=False),
-                    )
-                )
+            self._revoke(run_id, str(exc), task_id)  # 다른 작업도 더 선점하지 않는다
             return self._status(task_id)
         finally:
             _FENCE.reset(token)
@@ -441,6 +501,8 @@ class TaskRunner:
             if not won:
                 return claimed  # 다른 실행이 먼저 선점했거나 다른 세션이 상태를 바꿨다
             _FENCE.set((run_id, task_id))  # 이제부터 이 작업의 쓰기는 소유권을 확인한다
+            if (active := self._active.get(run_id)) is not None and active[0] == task_id:
+                active[1][0] = True  # heartbeat가 이 작업의 소유자를 확인하기 시작한다
             resumed = self._resume_integration(run_id, ctx)
             if resumed is not None:
                 return resumed  # 통합 마커가 남은 작업은 다시 구현, 통합하지 않는다 (AC-10.4)
@@ -519,10 +581,14 @@ class TaskRunner:
             hold = False
             review_attempts: list[int] = []
             decision, env_error, reviews_fake = GateDecision(passed=False), None, False
+            lost: OwnershipLostError | None = None
             try:
                 decision, env_error, reviews_fake = await self._review(
                     run_id, ctx, sha, guard, review_attempts, supp
                 )
+            except* OwnershipLostError as eg:
+                # 리뷰 중 소유권을 잃었다. 리뷰 오류로 바꿔 검사까지 돌리지 않는다 (1회차 A2)
+                lost = eg.exceptions[0]  # pyright: ignore[reportAssignmentType]
             except* WorkspaceTamperedError as eg:
                 review_failure, hold = f"리뷰 중 {eg.exceptions[0]} (보안)", True
             except* GitError as eg:  # 변조 사유가 이미 있으면 그쪽을 남긴다
@@ -534,6 +600,8 @@ class TaskRunner:
                 review_failure = review_failure or bounded(
                     redact(f"리뷰 단계 오류: {type(exc0).__name__}: {exc0}"), 1000
                 )
+            if lost is not None:
+                raise lost
             if not hold and (tamper := guard()) is not None:  # 리뷰 오류가 있어도 본다 (6회차 B)
                 review_failure, hold = f"리뷰 중 {tamper} (보안)", True
             if hold and review_failure is not None:
@@ -841,8 +909,18 @@ class TaskRunner:
         성공했는지는 따로 돌려준다 (AC-10.3 v5, 동시 선점 시험에서 발견).
         """
         with self._sf.begin() as s:
-            s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
+            # 쓰기 잠금은 이 실행 자신의 행으로 잡는다. 회수된 실행이면 갱신되는 행이 없고,
+            # 작업 행은 건드리지 않은 채 물러난다 (AF-10 1회차 A1, B3)
+            alive = s.scalars(
+                update(Run)
+                .where(Run.id == run_id, Run.status == "running")
+                .values(heartbeat_at=utcnow())
+                .returning(Run.id)
+            ).first()
             current = TaskStatus(s.get_one(Task, task_id).status)
+            if alive is None:  # 갱신한 행이 없으니 쓴 것도 없다
+                self._revoked.add(run_id)
+                return current, False
             if current is not TaskStatus.READY:
                 return current, False
             s.get_one(Task, task_id).owner_run_id = run_id
@@ -1426,10 +1504,16 @@ class TaskRunner:
                     Integration.task_id == ctx.task_id, Integration.commit_sha == sha
                 )
             ).first()
-            if marker is not None:
-                # 이미 통합한 수정본이다 (intent는 재개 단계에서 걸러진다)
+            if marker is not None and marker.state in ("integrated", "verified"):
+                # 이미 통합한 수정본이다 (intent는 재개 단계에서 걸러진다). 재검증으로 다시 온
+                # verified 마커는 검증이 끝날 때까지 integrated로 둔다
                 marker.state = "integrated"
                 return True
+            if marker is not None:
+                # superseded는 선행이 바뀌어 예전 기준에서 통합한 것이다. 지금 기준에서 다시
+                # 통합한다. 표시만 바꿔 되살리지 않는다 (AF-10 1회차 A4)
+                s.delete(marker)
+                s.flush()
             s.add(
                 Integration(
                     task_id=ctx.task_id, commit_sha=sha, state="intent", run_id=run_id,
