@@ -36,7 +36,7 @@ from agentflow.domain.models import (
     AgentResultStatus,
     AgentRole,
 )
-from agentflow.procguard import die_with_parent_hook
+from agentflow.procguard import die_with_parent_hook, report_spawn
 
 _BLOCKED_HINTS = re.compile(
     r"(?i)(usage limit|rate limit|limit reached|quota|\b429\b|not logged in|codex login|"
@@ -153,6 +153,7 @@ class CodexAdapter:
             except FileNotFoundError:
                 return self._result(AgentResultStatus.BLOCKED, None, None, "Codex CLI 없음",
                                     started, cli_version)  # fmt: skip
+            report_spawn(proc.pid)  # 고아 복구가 이 그룹을 끝낼 수 있게 (AF-10 3회차)
             try:
                 out_b, err_b = await asyncio.wait_for(
                     proc.communicate(prompt.encode()), timeout=request.timeout_sec

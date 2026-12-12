@@ -1,0 +1,251 @@
+"""AF-10 교차 리뷰 3회차 대응 (D13 기준).
+
+- B high, A medium: 오케스트레이터가 멈춰 있거나(SIGSTOP) 죽었는데 손자 프로세스가 남으면, 작업을
+  넘겨받은 새 실행의 에이전트와 겹쳐 돈다. 에이전트를 띄우면 프로세스 그룹과 시작 시각을 attempt에
+  남기고, 고아 복구는 작업을 회수하기 전에 그 그룹 전체를 끝낸다. PID가 재사용됐으면 두고 본다.
+- A medium: 살아 있는 실행이 재시도하려고 READY로 돌린 작업을 다른 실행이 가져가지 않는다.
+- B high: 소유자 없는 재시도 대기는 재시도를 맡은 실행이 같은 트랜잭션에서 소유자가 되고, 남의
+  재시도 대기에는 아무것도 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from agentflow.agents.claude_code import ClaudeCodeAdapter
+from agentflow.agents.codex import CodexAdapter
+from agentflow.agents.fake import FakeAdapter
+from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
+from agentflow.domain.states import TaskEvent
+from agentflow.orchestration.runner import (
+    RunnerConfig,
+    TaskRunner,
+    apply_event,
+    recover_orphans,
+)
+from agentflow.persistence.schema import Attempt, Event, Run, Task, utcnow
+from agentflow.procguard import on_spawn, process_start, report_spawn
+from conftest import PASSING_CHECK, implementer_ok, review, seed
+
+IMPL, A, B = AgentRole.IMPLEMENTER, AgentRole.REVIEWER_A, AgentRole.REVIEWER_B
+LINUX = sys.platform.startswith("linux")
+
+
+def ok_fake() -> FakeAdapter:
+    return FakeAdapter({IMPL: [implementer_ok()], A: [review()], B: [review()]})
+
+
+def make_runner(
+    sf: sessionmaker[Session], tmp_path: Path, adapters: dict[AgentRole, Any]
+) -> TaskRunner:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    config = RunnerConfig(checks=[PASSING_CHECK], workdir=tmp_path, evidence_dir=tmp_path / "e")
+    return TaskRunner(sf, adapters, config)
+
+
+# ------------------------------------------------------------------ 고아 프로세스 그룹 종료
+LEADER = textwrap.dedent(
+    """
+    import subprocess, sys, time
+    grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    print(grandchild.pid, flush=True)
+    time.sleep(60)
+    """
+)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+    except OSError:
+        return False
+    return stat[stat.rindex(")") + 2 :].split()[0] != "Z"
+
+
+def _spawn_group() -> tuple[subprocess.Popen[str], int]:
+    """새 세션의 대표 프로세스와 그 손자(같은 그룹). 오케스트레이터가 사라진 뒤 남은 모양."""
+    leader = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", LEADER], stdout=subprocess.PIPE, text=True, start_new_session=True
+    )
+    assert leader.stdout is not None
+    return leader, int(leader.stdout.readline())
+
+
+def _orphan_attempt(sf: sessionmaker[Session], project_id: int, tid: int, pgid: int,
+                    start: str | None) -> int:  # fmt: skip
+    """lease가 지난 running attempt를 만든다. 그 실행은 heartbeat가 끊긴 상태다."""
+    with sf.begin() as s:
+        run = Run(
+            project_id=project_id, status="running", heartbeat_at=utcnow() - timedelta(hours=1)
+        )
+        s.add(run)
+        s.flush()
+        apply_event(s, run.id, tid, TaskEvent.START)
+        s.get_one(Task, tid).owner_run_id = run.id
+        attempt = Attempt(
+            attempt_key=f"k{pgid}", run_id=run.id, task_id=tid, role="implementer",
+            status="running", lease_until=utcnow() - timedelta(minutes=1),
+            pgid=pgid, proc_start=start,
+        )  # fmt: skip
+        s.add(attempt)
+        s.flush()
+        return attempt.id
+
+
+@pytest.mark.skipif(not LINUX, reason="/proc 기반 시작 시각 대조는 Linux 전용")
+def test_recovery_kills_the_orphan_process_group_before_reclaiming(
+    sf: sessionmaker[Session],
+) -> None:
+    """AC-10.3 (3회차 B, A): 고아 복구는 attempt에 남은 프로세스 그룹 전체(손자 포함)를 끝낸 뒤
+    작업을 회수한다. 그래서 새 실행의 에이전트가 옛 에이전트와 같은 작업 공간에서 겹치지 않는다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    leader, grandchild = _spawn_group()
+    try:
+        attempt_id = _orphan_attempt(sf, seeded.project_id, tid, leader.pid,
+                                     process_start(leader.pid))  # fmt: skip
+        with sf.begin() as s:
+            assert recover_orphans(s, seeded.project_id) == [tid]
+        leader.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _alive(grandchild):
+            time.sleep(0.05)
+        assert not _alive(grandchild)  # 직계가 아닌 손자도 끝났다
+        with sf() as s:
+            assert s.get_one(Attempt, attempt_id).status == "failed"
+            killed = s.scalars(
+                select(Event).where(Event.event_type == "orphan_process_killed")
+            ).all()
+            assert len(killed) == 1
+    finally:
+        for pid in (leader.pid, grandchild):
+            if _alive(pid):
+                os.kill(pid, signal.SIGKILL)
+        leader.wait(timeout=5)
+
+
+@pytest.mark.skipif(not LINUX, reason="/proc 기반 시작 시각 대조는 Linux 전용")
+def test_recovery_leaves_a_reused_pid_alone(sf: sessionmaker[Session]) -> None:
+    """AC-10.3 (3회차): 시작 시각이 기록과 다르면 PID가 재사용된 것일 수 있어 끝내지 않는다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    leader, grandchild = _spawn_group()
+    try:
+        _orphan_attempt(sf, seeded.project_id, tid, leader.pid, "0")  # 다른 시작 시각
+        with sf.begin() as s:
+            assert recover_orphans(s, seeded.project_id) == [tid]
+        assert _alive(leader.pid) and _alive(grandchild)
+    finally:
+        os.killpg(leader.pid, signal.SIGKILL)
+        leader.wait(timeout=5)
+
+
+async def test_adapters_report_spawned_process(tmp_path: Path) -> None:
+    """AC-10.3 (3회차): Claude, Codex 어댑터는 띄운 프로세스를 알린다."""
+    seen: list[int] = []
+    req = AgentRequest.model_validate(
+        {"run_id": 1, "task_id": "T-1", "role": AgentRole.REVIEWER_A, "prompt": "p",
+         "output_schema": {}, "timeout_sec": 30}
+    )  # fmt: skip
+    quiet = [sys.executable, "-c", "pass"]
+    with on_spawn(seen.append):
+        await ClaudeCodeAdapter(executable=quiet).run(req)
+        await CodexAdapter(executable=quiet, log_dir=tmp_path).run(req)
+    assert len(seen) == 2 and all(pid > 0 for pid in seen)
+
+
+class SpawnReporting:
+    """외부 프로세스를 띄운 것처럼 알리고 성공 응답을 준다."""
+
+    name = "spawn"
+    is_fake_adapter = True
+
+    async def run(self, request: AgentRequest) -> AgentResult:
+        report_spawn(4242)
+        return await FakeAdapter({IMPL: [implementer_ok()]}).run(request)
+
+
+async def test_runner_records_the_process_group_on_the_attempt(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.3 (3회차): 실행기는 어댑터가 알린 프로세스 그룹을 그 attempt에 남긴다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    runner = make_runner(sf, tmp_path, {IMPL: SpawnReporting(), A: ok_fake(), B: ok_fake()})
+    await runner.run_task(runner.start_run(seeded.project_id), tid)
+    with sf() as s:
+        impl = s.scalars(select(Attempt).where(Attempt.role == "implementer")).one()
+        assert impl.pgid == 4242
+
+
+# ------------------------------------------------------------------ 재시도 중인 작업 보호
+def _retry_wait(sf: sessionmaker[Session], tid: int, owner: int | None) -> None:
+    with sf.begin() as s:
+        apply_event(s, owner, tid, TaskEvent.START)
+        apply_event(s, owner, tid, TaskEvent.IMPLEMENTATION_FAILED)
+        s.get_one(Task, tid).owner_run_id = owner
+
+
+def test_live_runs_ready_task_is_not_taken(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """AC-10.3 (3회차 A): 살아 있는 실행이 재시도하려고 READY로 돌린 작업은 다른 실행이 못 가져간다.
+    죽은 실행이 남긴 READY 작업(무효화 뒤 등)은 가져갈 수 있다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    a = make_runner(sf, tmp_path / "a", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    b = make_runner(sf, tmp_path / "b", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    run_a, run_b = a.start_run(seeded.project_id), b.start_run(seeded.project_id)
+    _retry_wait(sf, tid, run_a)
+    assert a._retry_or_block(run_a, tid).value == "ready"  # pyright: ignore[reportPrivateUsage]
+    status, won = b._claim(run_b, tid)  # pyright: ignore[reportPrivateUsage]
+    assert status.value == "ready" and not won
+    with sf.begin() as s:  # A가 죽은 것으로 보이면 가져갈 수 있다
+        s.get_one(Run, run_a).heartbeat_at = utcnow() - timedelta(hours=1)
+    assert b._claim(run_b, tid)[1]  # pyright: ignore[reportPrivateUsage]
+
+
+def test_ownerless_retry_is_owned_by_the_run_that_retries(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.3 (3회차 B): 소유자 없는 재시도 대기를 재시도한 실행이 같은 트랜잭션에서 소유자가
+    되므로, 다른 실행이 뒤이어 선점하지 못한다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    x = make_runner(sf, tmp_path / "x", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    y = make_runner(sf, tmp_path / "y", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    run_x, run_y = x.start_run(seeded.project_id), y.start_run(seeded.project_id)
+    _retry_wait(sf, tid, None)
+    assert x._retry_or_block(run_x, tid).value == "ready"  # pyright: ignore[reportPrivateUsage]
+    with sf() as s:
+        assert s.get_one(Task, tid).owner_run_id == run_x
+    assert not y._claim(run_y, tid)[1]  # pyright: ignore[reportPrivateUsage]
+
+
+def test_retry_of_another_live_run_writes_nothing(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.3 (3회차 B): 남의 재시도 대기 앞에서는 updated_at도 바꾸지 않는다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    a = make_runner(sf, tmp_path / "a", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    b = make_runner(sf, tmp_path / "b", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    run_a, run_b = a.start_run(seeded.project_id), b.start_run(seeded.project_id)
+    _retry_wait(sf, tid, run_a)
+    with sf() as s:
+        before = s.get_one(Task, tid).updated_at
+    assert b._retry_or_block(run_b, tid).value == "retry_wait"  # pyright: ignore[reportPrivateUsage]
+    with sf() as s:
+        task = s.get_one(Task, tid)
+        assert task.updated_at == before and task.owner_run_id == run_a

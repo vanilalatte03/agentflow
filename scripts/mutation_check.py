@@ -1132,8 +1132,8 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         RUNNER,
-        "            if task.owner_run_id not in (None, run_id):\n",
-        "            if False:\n",
+        "            if task.owner_run_id not in (None, run_id) and _owner_alive(\n",
+        "            if False and _owner_alive(\n",
         "AF10R2 다른 실행의 재시도 대기 변경",
     ),
     (
@@ -1141,6 +1141,56 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            task.owner_run_id = None\n",
         "",
         "AF10R2 죽은 실행의 재시도 대기 소유권 유지",
+    ),
+    (
+        RUNNER,
+        "    if attempt.pgid is not None and kill_group_if_same("
+        "attempt.pgid, attempt.proc_start):\n",
+        "    if False:\n",
+        "AF10R3 고아 프로세스 그룹을 끝내지 않음",
+    ),
+    (
+        "src/agentflow/procguard.py",
+        "    if start is None or process_start(pgid) != start:\n",
+        "    if start is None:\n",
+        "AF10R3 시작 시각 대조 없이 종료",
+    ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        "        report_spawn(proc.pid)  #",
+        "        pass  #",
+        "AF10R3 Claude 어댑터가 프로세스를 알리지 않음",
+    ),
+    (
+        "src/agentflow/agents/codex.py",
+        "            report_spawn(proc.pid)  #",
+        "            pass  #",
+        "AF10R3 Codex 어댑터가 프로세스를 알리지 않음",
+    ),
+    (
+        RUNNER,
+        "            with on_spawn(record_spawn):\n",
+        "            with contextlib.nullcontext():\n",
+        "AF10R3 attempt에 프로세스 그룹 미기록",
+    ),
+    (
+        RUNNER,
+        "            if holder.owner_run_id not in (None, run_id) and _owner_alive(\n",
+        "            if False and _owner_alive(\n",
+        "AF10R3 살아 있는 실행의 READY 작업 가져감",
+    ),
+    (
+        RUNNER,
+        "            task.owner_run_id = run_id\n",
+        "",
+        "AF10R3 재시도한 실행이 소유자가 되지 않음",
+    ),
+    (
+        RUNNER,
+        "            take_write_lock(s)\n            task = s.get_one(Task, task_id)\n",
+        "            s.execute(update(Task).values(updated_at=utcnow()))\n"
+        "            task = s.get_one(Task, task_id)\n",
+        "AF10R3 남의 재시도 대기에 updated_at 기록",
     ),
 ]
 

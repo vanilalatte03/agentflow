@@ -203,6 +203,10 @@ class Attempt(Base):
     """공급자가 준 사용량. 없으면 NULL(= unknown). 비용은 정가 환산 추정치다 (PRD §10)."""
     model: Mapped[str | None] = mapped_column(default=None)
     log_path: Mapped[str | None] = mapped_column(Text, default=None)
+    pgid: Mapped[int | None] = mapped_column(default=None)
+    """외부 프로세스 그룹 ID. 고아 복구가 남은 프로세스를 끝낼 때 쓴다 (AF-10 3회차)."""
+    proc_start: Mapped[str | None] = mapped_column(String(32), default=None)
+    """그룹 대표 프로세스의 시작 시각(커널 틱). PID 재사용 때 남의 프로세스를 끝내지 않게 한다."""
 
 
 class Review(Base):

@@ -81,6 +81,7 @@ from agentflow.persistence.schema import (
     Verification,
     utcnow,
 )
+from agentflow.procguard import kill_group_if_same, on_spawn, process_start
 from agentflow.quality.checks import (
     CHECK_NAME_RE,
     CheckResult,
@@ -120,6 +121,10 @@ class _FencedSessions:
 
     def __call__(self) -> Session:
         return self._sf()
+
+    def unfenced_begin(self) -> contextlib.AbstractContextManager[Session]:
+        """작업 소유권과 무관한 이 실행 자신의 기록(attempt의 프로세스 정보)에만 쓴다."""
+        return self._sf.begin()
 
     @contextlib.contextmanager
     def begin(self) -> Generator[Session]:
@@ -938,6 +943,13 @@ class TaskRunner:
             if alive is None:  # 갱신한 행이 없으니 쓴 것도 없다
                 self._revoked.add(run_id)
                 return TaskStatus(s.get_one(Task, task_id).status), False
+            holder = s.get_one(Task, task_id)
+            if holder.owner_run_id not in (None, run_id) and _owner_alive(
+                s, holder, self._config.run_lease_sec
+            ):
+                # 살아 있는 다른 실행이 재시도하려고 READY로 돌린 작업이다. 가져가면 그 실행이
+                # 소유권을 잃고 멈춘다 (AF-10 3회차 A)
+                return TaskStatus(holder.status), False
             # 작업 행의 조건부 갱신으로 선점한다 (AC-10.3 v5 문구, 2회차 B)
             won = s.scalars(
                 update(Task)
@@ -978,13 +990,20 @@ class TaskRunner:
         선행 확인, 카운터, 상태 전이, 요구사항 상태를 한 트랜잭션으로 묶는다.
         """
         with self._sf.begin() as s:
-            s.execute(update(Task).where(Task.id == task_id).values(updated_at=utcnow()))
+            # 잠금만 잡고 작업 행은 아직 쓰지 않는다. 남의 재시도 대기면 아무것도 남기지 않고
+            # 물러난다 (AF-10 3회차 B)
+            take_write_lock(s)
             task = s.get_one(Task, task_id)
             if task.status != TaskStatus.RETRY_WAIT.value:
                 return TaskStatus(task.status)  # 그 사이 다른 세션이 바꿨다 (v2 리뷰 3회차)
-            if task.owner_run_id not in (None, run_id):
-                # 다른 실행의 재시도 대기다. 상태와 카운터를 건드리지 않는다 (AF-10 2회차 B)
+            if task.owner_run_id not in (None, run_id) and _owner_alive(
+                s, task, self._config.run_lease_sec
+            ):
+                # 살아 있는 다른 실행의 재시도 대기다. 상태와 카운터를 건드리지 않는다 (2회차 B)
                 return TaskStatus.RETRY_WAIT
+            # 재시도를 이 실행이 맡는다. 같은 트랜잭션에서 소유자를 정하므로 다른 실행이
+            # 뒤이어 선점하지 못한다 (3회차 A, B)
+            task.owner_run_id = run_id
             if not dependencies_verified(s, task_id):
                 # 선행 작업이 무효화되었다. 재시도 예산을 쓰지 않고 PENDING으로 (AC-03.4 v2).
                 apply_event(
@@ -1091,9 +1110,17 @@ class TaskRunner:
             defer_log=role in REVIEWER_ROLES,  # 리뷰 출력은 회차가 끝난 뒤에 쓴다 (D9 Q1)
         )
         try:
-            result = await asyncio.wait_for(
-                adapter.run(request), timeout=self._config.agent_timeout_sec
-            )
+
+            def record_spawn(pid: int) -> None:
+                # 고아 복구가 이 프로세스 그룹을 끝낼 수 있게 남긴다 (AF-10 3회차)
+                with self._sf.unfenced_begin() as s:
+                    spawned = s.get_one(Attempt, attempt_id)
+                    spawned.pgid, spawned.proc_start = pid, process_start(pid)
+
+            with on_spawn(record_spawn):
+                result = await asyncio.wait_for(
+                    adapter.run(request), timeout=self._config.agent_timeout_sec
+                )
         except asyncio.CancelledError:
             # 다른 리뷰어의 예외로 TaskGroup이 이 호출을 취소했다. running으로 남으면
             # 하트비트가 임대를 계속 늘리므로 결과를 남기고 취소를 그대로 전한다 (A2).
@@ -1927,6 +1954,20 @@ def _lease_expired(attempt: Attempt, now: datetime) -> bool:
     return attempt.lease_until is not None and _aware(attempt.lease_until) < now
 
 
+def _end_orphan_attempt(session: Session, attempt: Attempt, error: str, now: datetime) -> None:
+    """고아 attempt를 실패로 닫는다. 그 외부 프로세스 그룹이 아직 살아 있으면 먼저 끝낸다.
+
+    옛 오케스트레이터가 멈춰 있거나(SIGSTOP), 죽었는데 손자 프로세스가 남았으면 작업을 넘겨받은
+    새 실행의 에이전트와 같은 작업 공간에서 겹쳐 돈다. 펜싱은 DB 쓰기만 막는다 (AF-10 3회차).
+    """
+    if attempt.pgid is not None and kill_group_if_same(attempt.pgid, attempt.proc_start):
+        session.add(
+            Event(task_id=attempt.task_id, event_type="orphan_process_killed",
+                  payload_json=json.dumps({"attempt_id": attempt.id, "pgid": attempt.pgid}))
+        )  # fmt: skip
+    attempt.status, attempt.error, attempt.ended_at = "failed", error, now
+
+
 def _fail_dead_owner(session: Session, task: Task) -> None:
     if task.owner_run_id is not None:
         run = session.get_one(Run, task.owner_run_id)
@@ -1937,11 +1978,12 @@ def _fail_dead_owner(session: Session, task: Task) -> None:
 
 def _recover_one(session: Session, task: Task, payload: dict[str, Any]) -> None:
     """고아 작업을 PENDING으로. 남은 활성 attempt는 실패로 정리하고 죽은 실행도 기록한다."""
-    session.execute(
-        update(Attempt)
-        .where(Attempt.task_id == task.id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
-        .values(status="failed", error="orphaned (실행 루프 heartbeat 끊김)", ended_at=utcnow())
-    )
+    for orphan in session.scalars(
+        select(Attempt).where(
+            Attempt.task_id == task.id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES)
+        )
+    ):
+        _end_orphan_attempt(session, orphan, "orphaned (실행 루프 heartbeat 끊김)", utcnow())
     _fail_dead_owner(session, task)
     # 소유권을 회수한다. 죽은 것으로 판정된 실행이 실제로 살아 있어도 이후 쓰기는 실패한다
     task.owner_run_id = None
@@ -1982,9 +2024,7 @@ def recover_orphans(
         .where(Task.baseline_id == baseline_id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
     ):
         if _lease_expired(orphan, now):
-            orphan.status = "failed"
-            orphan.error = "orphaned (attempt lease 만료)"
-            orphan.ended_at = now
+            _end_orphan_attempt(session, orphan, "orphaned (attempt lease 만료)", now)
             expired_tasks.add(orphan.task_id)
             payload = json.dumps({"attempt_id": orphan.id, "role": orphan.role})
             session.add(

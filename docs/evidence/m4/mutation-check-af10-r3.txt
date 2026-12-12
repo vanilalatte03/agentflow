@@ -1,0 +1,42 @@
+# AF-10 3회차 대응 뒤 AF10, K30 계열 변형 재실행 (나머지 161개는 재실행하지 않음)
+작업 선점 재확인 제거 | 잡힘 |         except KeyError:
+AF10 소유권 확인 생략 | 잡힘 |         except KeyError:
+AF10 선점에 진 실행도 진행 | 잡힘 | E       AssertionError: assert ('pending' == 'pending'
+AF10 고아 복구가 소유권을 회수하지 않음 | 잡힘 |         except KeyError:
+AF10 선점 뒤 소유권 표시 생략 | 잡힘 |         except KeyError:
+AF10 lease 만료 attempt를 고아로 보지 않음 | 잡힘 | tests/integration/test_m4_af10_leases.py:62: AssertionError
+AF10 lease 만료 작업을 복구하지 않음 | 잡힘 | tests/integration/test_m4_af10_leases.py:62: AssertionError
+AF10 의도 기록에 lease 없음 | 잡힘 | tests/integration/test_m4_af10_leases.py:132: AssertionError
+K30 heartbeat 예외로 루프 종료 | 잡힘 |                 raise RuntimeError("database is locked (시험용)")
+AF10 재시작 시 통합 마커 무시 | 잡힘 | E           AssertionError: assert ('verified' == 'verified'
+AF10 통합 여부 모름을 완료로 처리 | 잡힘 | E           AssertionError: assert 'verified' == 'blocked'
+AF10 통합 호출 전 의도 대신 완료로 기록 | 잡힘 | E       AssertionError: assert 'integrated' == 'intent'
+AF10 실패한 통합의 마커 유지 | 잡힘 | tests/e2e/test_vertical_slice.py:453: AssertionError
+AF10 VERIFIED와 마커 완료 분리 | 잡힘 | E       AssertionError: assert [('sha0080', 'integrated')] == [('sha0080', 'verified')]
+AF10 선행이 바뀐 통합을 재개 대상으로 유지 | 잡힘 | 시간 초과 (300초)
+AF10 선행 교체 뒤 준비 상태 미갱신 | 잡힘 | E           AssertionError: assert ('pending' == 'verified'
+AF10R1 소유권 상실 뒤 진행 중 호출 유지 | 잡힘 | E       AssertionError: assert (False)
+AF10R1 소유권 잃은 실행이 다음 작업 선점 | 잡힘 |         it cancels the task and raises TimeoutError.  To avoid the task
+AF10R1 회수된 실행의 선점 허용 | 잡힘 | E       AssertionError: assert ('running' == 'ready'
+AF10R1 리뷰 중 소유권 상실을 리뷰 오류로 | 잡힘 | E       AssertionError: assert not True
+AF10R1 superseded 마커를 재통합 없이 되살림 | 잡힘 | tests/integration/test_m4_af10_round2_fixes.py:238: AssertionError
+AF10R1 회수된 실행 기록 덮어씀 | 잡힘 | E           AssertionError: assert 'blocked' == 'failed'
+AF10R1 heartbeat가 소유권 상실을 확인 안 함 | 잡힘 | E       AssertionError: assert (False)
+AF10R1 소유권 상실을 작업 기록에 남김 | 잡힘 | E           AssertionError: assert not [<agentflow.persistence.schema.Event object at 0x7f2792a8da00>]
+AF10R2 복구가 읽은 뒤에야 잠금 | 잡힘 | >               with pytest.raises(sqlite3.OperationalError, match="locked"):
+AF10R2 lease 자기 차단 없음 | 잡힘 |                 raise RuntimeError("DB 잠금 경합이 이어진다고 가정")
+AF10R2 부모 사망 신호 미설정 | 잡힘 | tests/integration/test_m4_af10_round2_fixes.py:186: AssertionError
+AF10R2 Claude CLI에 부모 사망 보호 없음 | 잡힘 |             raise FileNotFoundError("시험: 실제로 띄우지 않는다")
+AF10R2 Codex CLI에 부모 사망 보호 없음 | 잡힘 |             raise FileNotFoundError("시험: 실제로 띄우지 않는다")
+AF10R2 검사에 부모 사망 보호 없음 | 잡힘 |             raise FileNotFoundError("시험: 실제로 띄우지 않는다")
+AF10R2 다른 실행의 재시도 대기 변경 | 잡힘 | E       AssertionError: assert 'verified' == 'retry_wait'
+AF10R2 죽은 실행의 재시도 대기 소유권 유지 | 잡힘 | E           AssertionError: assert 'retry_wait' == 'verified'
+AF10R3 고아 프로세스 그룹을 끝내지 않음 | 잡힘 | FAILED tests/integration/test_m4_af10_round3_fixes.py::test_recovery_kills_the_orphan_process_group_before_rec
+AF10R3 시작 시각 대조 없이 종료 | 잡힘 | E           AssertionError: assert (False)
+AF10R3 Claude 어댑터가 프로세스를 알리지 않음 | 잡힘 | tests/integration/test_m4_af10_round3_fixes.py:167: AssertionError
+AF10R3 Codex 어댑터가 프로세스를 알리지 않음 | 잡힘 | tests/integration/test_m4_af10_round3_fixes.py:167: AssertionError
+AF10R3 attempt에 프로세스 그룹 미기록 | 잡힘 | tests/integration/test_m4_af10_round3_fixes.py:191: AssertionError
+AF10R3 살아 있는 실행의 READY 작업 가져감 | 잡힘 | E       AssertionError: assert ('running' == 'ready'
+AF10R3 재시도한 실행이 소유자가 되지 않음 | 잡힘 | tests/integration/test_m4_af10_round3_fixes.py:232: AssertionError
+AF10R3 남의 재시도 대기에 updated_at 기록 | 잡힘 | tests/integration/test_m4_af10_round3_fixes.py:251: AssertionError
+killed 40 / 40
