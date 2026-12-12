@@ -1123,10 +1123,20 @@ class TaskRunner:
         try:
 
             def record_spawn(pid: int) -> None:
-                # 고아 복구가 이 프로세스 그룹을 끝낼 수 있게 남긴다 (AF-10 3회차)
+                # 고아 복구가 이 프로세스 그룹을 끝낼 수 있게 남긴다 (AF-10 3회차). 그 사이
+                # 복구가 이 attempt를 이미 닫았으면 닫힌 행을 고치지 않고, 방금 띄운 그룹을
+                # 이 실행이 직접 끝낸다. 복구는 닫힌 attempt를 다시 보지 않는다 (5회차 A, B)
+                start = process_start(pid)
                 with self._sf.unfenced_begin() as s:
-                    spawned = s.get_one(Attempt, attempt_id)
-                    spawned.pgid, spawned.proc_start = pid, process_start(pid)
+                    recorded = s.scalars(
+                        update(Attempt)
+                        .where(Attempt.id == attempt_id,
+                               Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+                        .values(pgid=pid, proc_start=start)
+                        .returning(Attempt.id)
+                    ).first()  # fmt: skip
+                if recorded is None:
+                    kill_group_if_same(pid, start)
 
             with on_spawn(record_spawn):
                 result = await asyncio.wait_for(
@@ -2035,7 +2045,10 @@ def recover_orphans(
     for orphan in session.scalars(
         select(Attempt)
         .join(Task, Task.id == Attempt.task_id)
-        .where(Task.baseline_id == baseline_id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+        .join(Baseline, Baseline.id == Task.baseline_id)
+        # 대체된 기준선의 작업도 본다. 실행 중 기준선이 바뀐 뒤 죽은 attempt가 활성으로 남지
+        # 않고, 그 프로세스 그룹도 끝낸다 (AF-10 5회차 B, K38)
+        .where(Baseline.project_id == project_id, Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
     ):
         if _lease_expired(orphan, now):
             _end_orphan_attempt(session, orphan, "orphaned (attempt lease 만료)", now)

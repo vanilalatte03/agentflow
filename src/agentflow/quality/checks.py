@@ -165,6 +165,7 @@ async def _tool_version(spec: CheckSpec) -> str | None:
                     *spec.version_argv, cwd=neutral,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                     start_new_session=True,  # 시간 초과 시 자식까지 정리하기 위함 (11회차 A)
+                    preexec_fn=die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 5회차)
                 )  # fmt: skip
             except (OSError, ValueError):
                 return None

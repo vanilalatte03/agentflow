@@ -33,6 +33,7 @@ from agentflow.agents.fake import FakeAdapter
 from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
 from agentflow.domain.plan import TaskSpec
 from agentflow.domain.states import TaskEvent
+from agentflow.orchestration.planning import approve_baseline, create_baseline
 from agentflow.orchestration.runner import (
     RunnerConfig,
     TaskRunner,
@@ -41,6 +42,11 @@ from agentflow.orchestration.runner import (
 )
 from agentflow.persistence.schema import Attempt, Event, Integration, Run, Task, utcnow
 from agentflow.procguard import on_spawn, process_start, report_spawn
+from agentflow.quality.checks import (
+    CheckSpec,
+    _tool_version,  # pyright: ignore[reportPrivateUsage]
+    run_check,
+)
 from conftest import PASSING_CHECK, implementer_ok, requirement_specs, review, seed
 
 IMPL, A, B = AgentRole.IMPLEMENTER, AgentRole.REVIEWER_A, AgentRole.REVIEWER_B
@@ -366,3 +372,87 @@ async def test_reused_verified_marker_takes_this_rounds_evidence(
             run_id,
             '{"7": "sha7"}',
         )
+
+
+# ------------------------------------------------------------------ 5회차 대응
+def test_expired_attempt_of_a_superseded_baseline_is_closed(sf: sessionmaker[Session]) -> None:
+    """AC-10.2 (5회차 B): 실행 중 기준선이 바뀐 뒤 죽은 attempt도 고아로 닫는다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    attempt_id = _orphan_attempt(sf, seeded.project_id, tid, 999999, None)
+    with sf.begin() as s:
+        approve_baseline(s, create_baseline(s, seeded.project_id, "v2", requirement_specs(1)).id)
+    with sf.begin() as s:
+        recover_orphans(s, seeded.project_id)
+    with sf() as s:
+        assert s.get_one(Attempt, attempt_id).status == "failed"
+
+
+class SpawnAfterRecovery:
+    """attempt가 복구로 닫힌 뒤에 프로세스 그룹을 띄운 모양을 만든다."""
+
+    name = "late-spawn"
+    is_fake_adapter = True
+
+    def __init__(self, sf: sessionmaker[Session]) -> None:
+        self.sf = sf
+        self.leader: subprocess.Popen[bytes] | None = None
+
+    async def run(self, request: AgentRequest) -> AgentResult:
+        with self.sf.begin() as s:  # 다른 실행의 복구가 이 attempt를 닫았다
+            for a in s.scalars(select(Attempt).where(Attempt.status == "running")):
+                a.status, a.error = "failed", "orphaned (시험)"
+        leader = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True
+        )
+        self.leader = leader
+        report_spawn(leader.pid)
+        return await FakeAdapter({IMPL: [implementer_ok()]}).run(request)
+
+
+@pytest.mark.skipif(not LINUX, reason="/proc 기반 시작 시각 대조는 Linux 전용")
+async def test_spawn_after_the_attempt_was_closed_is_killed_by_its_own_run(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.3 (5회차 A, B): 복구가 attempt를 닫은 뒤 띄운 프로세스는 닫힌 행에 기록하지 않고, 띄운
+    실행이 곧바로 끝낸다. 복구는 닫힌 attempt를 다시 보지 않으므로 그대로 두면 계속 돈다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    late = SpawnAfterRecovery(sf)
+    runner = make_runner(sf, tmp_path, {IMPL: late, A: ok_fake(), B: ok_fake()})
+    try:
+        await runner.run_task(runner.start_run(seeded.project_id), tid)
+        assert late.leader is not None
+        late.leader.wait(timeout=5)  # 끝났다
+        with sf() as s:
+            impl = s.scalars(select(Attempt).where(Attempt.role == "implementer")).one()
+            assert impl.pgid is None  # 닫힌 행은 고치지 않았다
+    finally:
+        if late.leader is not None and late.leader.poll() is None:
+            late.leader.kill()
+            late.leader.wait(timeout=5)
+
+
+async def test_every_spawn_carries_the_parent_death_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """AC-10.5 (5회차 B): 버전 조회까지 포함해 에이전트와 검사가 띄우는 모든 프로세스에 부모 사망
+    보호를 붙인다."""
+    seen: list[dict[str, Any]] = []
+
+    async def capture(*_argv: str, **kwargs: Any) -> Any:
+        seen.append(kwargs)
+        raise FileNotFoundError("시험: 실제로 띄우지 않는다")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+    req = AgentRequest.model_validate(
+        {"run_id": 1, "task_id": "T-1", "role": AgentRole.REVIEWER_A, "prompt": "p",
+         "output_schema": {}, "timeout_sec": 10}
+    )  # fmt: skip
+    await ClaudeCodeAdapter(executable=["claude"]).run(req)
+    await CodexAdapter(executable=["codex"], log_dir=tmp_path).run(req)
+    spec = CheckSpec("pytest", ["pytest"], timeout_sec=10, version_argv=["pytest", "--version"])
+    await run_check(spec, tmp_path)
+    await _tool_version(spec)  # run_check는 버전을 묻지 않는다. 버전 조회는 run_checks가 부른다
+    assert len(seen) >= 5  # 두 어댑터의 버전 조회와 실행, 검사의 버전 조회(와 본 실행)
+    assert all((k.get("preexec_fn") is not None) == LINUX for k in seen)

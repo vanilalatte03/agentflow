@@ -123,6 +123,7 @@ class CodexAdapter:
                 proc = await asyncio.create_subprocess_exec(
                     *self.executable, "--version",
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                    preexec_fn=die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (5회차)
                 )  # fmt: skip
                 out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
                 self._version = out.decode(errors="replace").strip() or None

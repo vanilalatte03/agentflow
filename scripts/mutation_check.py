@@ -1112,20 +1112,20 @@ MUTANTS: list[tuple[str, str, str, str]] = [
     ),
     (
         "src/agentflow/agents/claude_code.py",
-        "                preexec_fn=die_with_parent_hook(),",
-        "                preexec_fn=None,",
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 2회차)",
+        "None,  # 변형",
         "AF10R2 Claude CLI에 부모 사망 보호 없음",
     ),
     (
         "src/agentflow/agents/codex.py",
-        "                    preexec_fn=die_with_parent_hook(),",
-        "                    preexec_fn=None,",
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다\n",
+        "None,  # 변형\n",
         "AF10R2 Codex CLI에 부모 사망 보호 없음",
     ),
     (
         CHECKS,
-        "            preexec_fn=die_with_parent_hook(),",
-        "            preexec_fn=None,",
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 2회차)",
+        "None,  # 변형",
         "AF10R2 검사에 부모 사망 보호 없음",
     ),
     (
@@ -1213,6 +1213,42 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "                marker.run_id, marker.is_fake = run_id, is_fake\n",
         "",
         "AF10R4 재사용 마커에 옛 Fake 여부 유지",
+    ),
+    (
+        RUNNER,
+        "Baseline.project_id == project_id, Attempt",
+        "Task.baseline_id == baseline_id, Attempt",
+        "AF10R5 대체된 기준선의 만료 attempt를 남김",
+    ),
+    (
+        RUNNER,
+        "                    kill_group_if_same(pid, start)\n",
+        "                    pass\n",
+        "AF10R5 닫힌 attempt 뒤에 띄운 그룹을 남김",
+    ),
+    (
+        RUNNER,
+        "Attempt.status.in_(ACTIVE_ATTEMPT_STATUSES))\n                        .values(pgid",
+        "Attempt.id == attempt_id)\n                        .values(pgid",
+        "AF10R5 닫힌 attempt에 프로세스 기록",
+    ),
+    (
+        CHECKS,
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (AF-10 5회차)",
+        "None,  # 변형",
+        "AF10R5 검사 버전 조회에 부모 사망 보호 없음",
+    ),
+    (
+        "src/agentflow/agents/claude_code.py",
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (5회차)",
+        "None,  # 변형",
+        "AF10R5 Claude 버전 조회에 부모 사망 보호 없음",
+    ),
+    (
+        "src/agentflow/agents/codex.py",
+        "die_with_parent_hook(),  # 부모가 죽으면 같이 끝난다 (5회차)",
+        "None,  # 변형",
+        "AF10R5 Codex 버전 조회에 부모 사망 보호 없음",
     ),
 ]
 
