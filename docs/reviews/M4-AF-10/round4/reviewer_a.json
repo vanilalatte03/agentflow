@@ -1,0 +1,89 @@
+{
+  "_meta": {
+    "commit_sha": "6f1aab30132b6c63d26dfbcaab0d369a79e8cb65",
+    "adapter": "claude_code_cli",
+    "models": [
+      "claude-opus-5-5"
+    ],
+    "cross_model": true,
+    "tools": "Read,Grep,Glob",
+    "codex_usage_tokens": null,
+    "permission_mode": "plan",
+    "snapshot_unchanged": true,
+    "excluded_from_snapshot": [
+      "docs/reviews/"
+    ],
+    "num_turns": 27,
+    "duration_ms": 266669,
+    "estimated_list_cost_usd": 1.6751771999999998,
+    "note": "비용은 정가 환산(costBasis=list), 구독 청구액 아님"
+  },
+  "review": {
+    "role": "reviewer_a",
+    "task_id": "M4-AF-10",
+    "commit_sha": "6f1aab30132b6c63d26dfbcaab0d369a79e8cb65",
+    "verdict": "pass",
+    "findings": [
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 351,
+        "description": "READY 작업의 소유자가 살아 있는 다른 실행이면 바쁜 대기(busy spin)에 빠지고, 다른 작업도 굶는다. _next_ready(466-480)는 READY 작업을 소유자와 상관없이 id 순으로 first()로 고른다. _claim(947-952)은 소유자가 살아 있는 다른 실행이면 (READY, False)를 돌려주고, _run_task(523-525)는 그 값을 바로 돌려준다. run_project 루프(351-356)에는 sleep이나 제외 목록이 없다. 그래서 같은 작업을 계속 다시 고르고, 매번 Run 행을 갱신하는 쓰기 트랜잭션(938-942)을 연다. 소유자가 다른 작업을 끝낼 때까지(에이전트 호출 최대 1200초, 검사 포함하면 더 김) CPU와 DB 쓰기 잠금을 계속 쓰고, 그보다 id가 큰 READY 작업은 처리하지 않는다. 일시적인 경합 말고도 이 상태가 오래 가는 경로가 있다. 실행 R2가 소유한 작업이 _block, _mark_verified의 ABA 경로, invalidate_task 등으로 PENDING이 되었다가 refresh_readiness로 다시 READY가 되면, owner_run_id는 R2로 남는다(이 경로들 어디에서도 owner를 지우지 않는다). R2가 다른 작업을 하는 동안 R1이 위 루프에 빠진다. AC-10.3의 단일 소유는 지켜지므로 AC 위반은 아니다.",
+        "evidence": "runner.py:471-480 READY 조건에 owner 필터 없음. runner.py:947-952 살아 있는 소유자면 쓰지 않고 False. runner.py:351-356 대기나 건너뛰기 없이 반복. invalidate_task(1874-1913), _block(1027-1053), unblock_task(planning.py:191-214)는 owner_run_id를 그대로 둔다.",
+        "suggested_test": "실행 R2(running, heartbeat는 최신)가 소유한 READY 작업 T1과 소유자 없는 READY 작업 T2를 둔다. R1.run_project를 짧은 시간 제한으로 돌리고 T2가 처리되는지, _claim 호출 횟수에 상한이 있는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1561,
+        "description": "'verified' 통합 마커를 다시 쓰는 경로가 superseded 처리와 맞지 않고, 재개할 때 낡은 증거 정보를 쓴다. 검증된 작업이 무효화된 뒤(선행 작업이 바뀜) 같은 SHA로 다시 오면, _integrate는 'verified' 마커를 'integrated'로 바꾸고 통합 호출 없이 True를 돌려준다. 새 선행 기준에서는 통합하지 않은 결과가 VERIFIED로 갈 수 있다. 같은 상황의 superseded 마커는 1회차 A4, 2회차 B를 근거로 거절(1566-1575)하므로 두 처리가 어긋난다. 또 이 시점에 마커의 is_fake와 dep_snapshot_json은 갱신하지 않는다. 그 직후 죽으면 _resume_integration(1622-1634)이 옛 회차의 is_fake와 선행 스냅샷으로 기록을 마친다. 옛 회차가 실제 증거였고 이번 회차가 Fake면 Fake 증거가 실제로 기록된다(ADR-0008). 작업 공간 모드에서는 스냅샷 SHA가 거의 겹치지 않아 일어날 가능성이 낮다. 작업 공간이 없으면 구현 에이전트가 보고한 SHA를 그대로 쓰므로(856-861) 재현된다.",
+        "evidence": "runner.py:1561-1565 marker.state in ('integrated','verified')이면 state='integrated' 후 return True, is_fake와 dep_snapshot_json은 갱신하지 않음. runner.py:1622 재개 때 marker.is_fake와 dep_snapshot_json을 사용.",
+        "suggested_test": "작업 공간 없이 T1(선행), T2를 같은 SHA로 검증한다. T1을 무효화한 뒤 다른 SHA로 다시 검증하고, T2를 같은 SHA로 다시 돌린다. 통합기 호출 여부와, _integrate 직후 크래시 시 재개 기록의 is_fake와 선행 스냅샷을 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1465,
+        "description": "품질 검사(외부 프로세스, pytest가 구현 코드를 실행함)는 실행 전에 의도 기록이 없다. _validate는 run_checks를 부르기 전에 DB에 아무것도 쓰지 않고, 결과는 끝에서 _store_check_results로 한꺼번에 기록한다. 그래서 (1) 검사 중 죽으면 어떤 검사가 돌고 있었는지 DB에 없다. (2) 펜스 쓰기가 없어, 소유권을 잃은 실행이 heartbeat가 알아채기 전까지(최대 heartbeat_sec) 다음 검사를 계속 띄운다. (3) 검사 프로세스의 pgid도 남기지 않아 고아 복구가 끝내지 못한다. AC-10.1을 에이전트 attempt에 한정해 읽으면 위반이 아니고, 검사도 '외부 실행'으로 읽으면 위반이다. 확신이 없어 AC 위반으로 표시하지 않았다. 추적표 K36과 K38에 D13 기준 알려진 이슈로 기록되어 있다.",
+        "evidence": "runner.py:1465-1490: 반복 안에서 export, run_checks만 하고 DB 쓰기는 1469, 1490에서만. tests/integration/test_m4_af10_sigkill.py:63, 144 'check' 지점은 의도 기록을 확인하지 않음.",
+        "suggested_test": "검사 시작 직후 소유권을 회수한 뒤, 다음 검사가 시작되지 않는지와 검사 의도 행이 남는지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "medium",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1624,
+        "description": "intent 통합 마커로 걸린 hold는 사람이 풀어도 같은 hold로 다시 돌아간다. 마커를 확정하거나 폐기할 수단이 없어서다. unblock_task(planning.py:191-214)는 hold를 지우고 READY로 보내지만 Integration 행은 건드리지 않는다. 다음 실행의 _claim 뒤 _resume_integration이 같은 intent 마커를 다시 찾아 _block(hold=True)로 되돌린다. AC-10.4(다시 통합하지 않음)는 지켜지지만 작업이 영구히 진행하지 못한다. 추적표 K36에 알려진 이슈로 있다(M5 대시보드에서 해결 예정).",
+        "evidence": "runner.py:1611-1630, planning.py:197-213. src/ 전체에서 Integration.state를 intent에서 바꾸는 사람용 경로가 없다(grep 결과 runner.py에만 있음).",
+        "suggested_test": "intent 마커로 hold된 작업을 unblock_task한 뒤 run_project를 다시 돌려, 작업이 BLOCKED와 hold로 돌아가는지(현재 동작) 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 992,
+        "description": "_retry_or_block은 펜스 밖(첫 반복에서는 _FENCE가 None)에서 작업을 소유하고 RETRY_WAIT를 READY로 바꾸며 retry_count를 올린다. 그런데 _claim(937-945)과 달리 호출한 실행 자신이 아직 running인지는 확인하지 않는다. DB에서는 회수되어 failed인데 메모리에서는 아직 회수를 알아채지 못한 실행(heartbeat 주기 안)이, 소유자 없는 RETRY_WAIT 작업의 상태와 재시도 예산을 바꿀 수 있다. 바로 다음 _claim이 alive=None으로 물러나므로 선점은 여전히 하나다. 다만 소유권을 잃은 실행이 작업 기록을 바꾸지 못한다는 원칙에 어긋나는 틈이다. 도달 경로가 좁아(대부분 펜스 쓰기에서 먼저 OwnershipLostError로 회수됨) 실제 재현 여부는 확인하지 못했다.",
+        "evidence": "runner.py:995-1006: take_write_lock 뒤 task.owner_run_id = run_id. Run.status 확인 없음. 비교: runner.py:937-945.",
+        "suggested_test": "Run.status='failed'인 실행으로 소유자 없는 RETRY_WAIT 작업에 _retry_or_block을 호출해 상태와 retry_count가 그대로인지 확인한다.",
+        "violates_acceptance_criteria": false
+      },
+      {
+        "severity": "low",
+        "requirement_id": "AF-10",
+        "file": "src/agentflow/orchestration/runner.py",
+        "line": 1963,
+        "description": "고아 프로세스 그룹 종료(kill_group_if_same)를 recover_orphans의 쓰기 잠금 트랜잭션 안에서 한다. 종료 확인에 attempt당 최대 2초를 기다린다(procguard.py:86-88). 리뷰어 A와 B가 함께 활성이었거나 고아 작업이 여러 개면 잠금을 쥔 시간이 busy_timeout 5초(db.py:24)를 넘을 수 있다. 그러면 다른 실행의 펜스 쓰기나 _claim이 'database is locked'로 실패하고, 처리되지 않은 예외로 실행 루프가 끝날 수 있다. 보통은 SIGKILL이 바로 처리되거나 좀비 판정으로 곧 끝나므로 영향은 작다.",
+        "evidence": "runner.py:1963-1968, 2021-2028, 1981-1986. procguard.py:86-88. db.py:24 busy_timeout=5000.",
+        "suggested_test": null,
+        "violates_acceptance_criteria": false
+      }
+    ]
+  }
+}
