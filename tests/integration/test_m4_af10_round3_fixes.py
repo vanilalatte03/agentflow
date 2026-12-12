@@ -4,12 +4,15 @@
   넘겨받은 새 실행의 에이전트와 겹쳐 돈다. 에이전트를 띄우면 프로세스 그룹과 시작 시각을 attempt에
   남기고, 고아 복구는 작업을 회수하기 전에 그 그룹 전체를 끝낸다. PID가 재사용됐으면 두고 본다.
 - A medium: 살아 있는 실행이 재시도하려고 READY로 돌린 작업을 다른 실행이 가져가지 않는다.
+- 4회차: 대표가 먼저 수거된 그룹의 손자, 회수된 실행의 재시도 대기 쓰기, 남이 쥔 작업의 바쁜
+  대기, 재사용한 verified 마커의 낡은 증거.
 - B high: 소유자 없는 재시도 대기는 재시도를 맡은 실행이 같은 트랜잭션에서 소유자가 되고, 남의
   재시도 대기에는 아무것도 쓰지 않는다.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -28,6 +31,7 @@ from agentflow.agents.claude_code import ClaudeCodeAdapter
 from agentflow.agents.codex import CodexAdapter
 from agentflow.agents.fake import FakeAdapter
 from agentflow.domain.models import AgentRequest, AgentResult, AgentRole
+from agentflow.domain.plan import TaskSpec
 from agentflow.domain.states import TaskEvent
 from agentflow.orchestration.runner import (
     RunnerConfig,
@@ -35,9 +39,9 @@ from agentflow.orchestration.runner import (
     apply_event,
     recover_orphans,
 )
-from agentflow.persistence.schema import Attempt, Event, Run, Task, utcnow
+from agentflow.persistence.schema import Attempt, Event, Integration, Run, Task, utcnow
 from agentflow.procguard import on_spawn, process_start, report_spawn
-from conftest import PASSING_CHECK, implementer_ok, review, seed
+from conftest import PASSING_CHECK, implementer_ok, requirement_specs, review, seed
 
 IMPL, A, B = AgentRole.IMPLEMENTER, AgentRole.REVIEWER_A, AgentRole.REVIEWER_B
 LINUX = sys.platform.startswith("linux")
@@ -249,3 +253,116 @@ def test_retry_of_another_live_run_writes_nothing(
     with sf() as s:
         task = s.get_one(Task, tid)
         assert task.updated_at == before and task.owner_run_id == run_a
+
+
+# ------------------------------------------------------------------ 4회차 대응
+ORPHANING_LEADER = textwrap.dedent(
+    """
+    import subprocess, sys, time
+    grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    print(grandchild.pid, flush=True)
+    sys.stdin.readline()  # 시작 시각을 기록할 때까지 기다렸다가 먼저 끝난다
+    """
+)
+
+
+@pytest.mark.skipif(not LINUX, reason="/proc 기반 그룹 조회는 Linux 전용")
+def test_recovery_kills_grandchildren_after_the_leader_is_gone(
+    sf: sessionmaker[Session],
+) -> None:
+    """AC-10.3 (4회차 B): 그룹 대표가 먼저 끝나 수거됐어도 같은 그룹에 남은 손자를 끝낸다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    leader = subprocess.Popen(  # noqa: S603
+        [sys.executable, "-c", ORPHANING_LEADER],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+    )  # fmt: skip
+    assert leader.stdin is not None and leader.stdout is not None
+    grandchild = int(leader.stdout.readline())
+    start = process_start(leader.pid)
+    leader.stdin.write("\n")
+    leader.stdin.flush()
+    leader.wait(timeout=10)  # 대표는 수거되어 /proc에서 사라졌다
+    try:
+        assert process_start(leader.pid) is None and _alive(grandchild)
+        _orphan_attempt(sf, seeded.project_id, tid, leader.pid, start)
+        with sf.begin() as s:
+            assert recover_orphans(s, seeded.project_id) == [tid]
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _alive(grandchild):
+            time.sleep(0.05)
+        assert not _alive(grandchild)
+    finally:
+        if _alive(grandchild):
+            os.kill(grandchild, signal.SIGKILL)
+
+
+def test_revoked_run_does_not_touch_retry_wait(sf: sessionmaker[Session], tmp_path: Path) -> None:
+    """AC-10.3 (4회차 A, B): 회수되어 failed가 된 실행은 재시도 대기의 상태, 카운터, 소유자,
+    이벤트를 바꾸지 못한다. 펜스가 아직 없는 선점 전 경로에서도 그렇다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    x = make_runner(sf, tmp_path, {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    run_x = x.start_run(seeded.project_id)
+    _retry_wait(sf, tid, run_x)
+    with sf.begin() as s:
+        s.get_one(Run, run_x).heartbeat_at = utcnow() - timedelta(hours=1)
+        recover_orphans(s, seeded.project_id)  # 죽었다고 판정되어 소유권을 잃는다
+    with sf() as s:
+        before = (s.get_one(Task, tid).retry_count, len(s.scalars(select(Event)).all()))
+    assert x._retry_or_block(run_x, tid).value == "retry_wait"  # pyright: ignore[reportPrivateUsage]
+    with sf() as s:
+        task = s.get_one(Task, tid)
+        assert (task.retry_count, len(s.scalars(select(Event)).all())) == before
+        assert task.owner_run_id is None
+
+
+async def test_task_held_by_a_live_run_does_not_starve_the_others(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.3 (4회차 A): 살아 있는 다른 실행이 쥔 READY 작업을 쉬지 않고 다시 고르지 않고,
+    뒤의 작업을 처리한 뒤 끝난다."""
+    reqs = requirement_specs(2)
+    seeded = seed(
+        sf,
+        tasks=[TaskSpec("T-001", "첫 작업", [reqs[0].external_id]),
+               TaskSpec("T-002", "둘째 작업", [reqs[1].external_id])],
+        reqs=reqs,
+    )  # fmt: skip
+    t1, t2 = seeded.task_ids["T-001"], seeded.task_ids["T-002"]
+    holder = make_runner(sf, tmp_path / "h", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    holder_run = holder.start_run(seeded.project_id)  # 살아 있는 실행
+    with sf.begin() as s:
+        s.get_one(Task, t1).owner_run_id = holder_run  # 재시도 뒤 READY로 돌아온 모양
+    other = make_runner(sf, tmp_path / "o", {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    await asyncio.wait_for(other.run_project(seeded.project_id), timeout=20)
+    with sf() as s:
+        assert s.get_one(Task, t2).status == "verified"
+        first = s.get_one(Task, t1)
+        assert first.status == "ready" and first.owner_run_id == holder_run
+
+
+async def test_reused_verified_marker_takes_this_rounds_evidence(
+    sf: sessionmaker[Session], tmp_path: Path
+) -> None:
+    """AC-10.4, ADR-0008 (4회차 A): 재검증으로 같은 SHA의 verified 마커를 다시 쓰면 다시 통합하지
+    않되, Fake 여부와 선행 스냅샷은 이번 회차 값으로 바꾼다. 재개가 옛 회차의 실제 증거로 이번
+    Fake 결과를 기록하지 않게 한다."""
+    seeded = seed(sf)
+    tid = seeded.task_ids["T-001"]
+    runner = make_runner(sf, tmp_path, {IMPL: ok_fake(), A: ok_fake(), B: ok_fake()})
+    run_id = runner.start_run(seeded.project_id)
+    with sf.begin() as s:
+        s.add(Integration(task_id=tid, commit_sha="same", state="verified", run_id=None,
+                          is_fake=False, dep_snapshot_json="{}"))  # fmt: skip
+    ctx = runner._load_context(tid)  # pyright: ignore[reportPrivateUsage]
+    ok = await runner._integrate(run_id, ctx, "same", True, {7: "sha7"})  # pyright: ignore[reportPrivateUsage]
+    assert ok
+    with sf() as s:
+        m = s.scalars(select(Integration).where(Integration.task_id == tid)).one()
+        assert (m.state, m.is_fake, m.run_id, m.dep_snapshot_json) == (
+            "integrated",
+            True,
+            run_id,
+            '{"7": "sha7"}',
+        )

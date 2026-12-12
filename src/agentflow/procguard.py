@@ -74,25 +74,43 @@ def process_start(pid: int) -> str | None:
     return fields[19] if len(fields) > 19 else None
 
 
-def kill_group_if_same(pgid: int, start: str | None, wait_sec: float = 2.0) -> bool:
-    """기록한 시작 시각과 같은 프로세스가 그룹을 이끌고 있으면 그룹 전체를 끝낸다.
+def kill_group_if_same(pgid: int, start: str | None, wait_sec: float = 0.5) -> bool:
+    """기록한 그룹이 아직 남아 있으면 그룹 전체를 끝낸다.
 
-    시작 시각이 다르거나 알 수 없으면 PID가 재사용된 것일 수 있어 건드리지 않는다.
+    - 대표 프로세스가 기록한 시작 시각 그대로 살아 있으면 같은 그룹이다.
+    - 대표가 이미 사라졌는데 그 그룹 ID의 프로세스가 남아 있으면 같은 그룹의 남은 손자다.
+      커널은 쓰이고 있는 프로세스 그룹 ID를 새 PID로 내주지 않으므로 남의 그룹일 수 없다
+      (AF-10 4회차 B: SIGKILL 뒤 대표만 수거되고 손자가 남는 경우).
+    - 대표 자리에 시작 시각이 다른 프로세스가 있으면 PID가 재사용된 것이라 건드리지 않는다.
+    복구는 쓰기 잠금 안에서 돌므로 오래 기다리지 않는다 (4회차 A).
     """
-    if start is None or process_start(pgid) != start:
+    if start is None:
+        return False
+    leader = process_start(pgid)
+    if leader is not None and leader != start:
+        return False
+    if leader is None and not _group_members(pgid):
         return False
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signal.SIGKILL)
     deadline = time.monotonic() + wait_sec
-    while time.monotonic() < deadline and process_start(pgid) == start and not _zombie(pgid):
+    while time.monotonic() < deadline and _group_members(pgid):
         time.sleep(0.02)
     return True
 
 
-def _zombie(pid: int) -> bool:
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            stat = f.read()
-    except OSError:
-        return True
-    return stat[stat.rindex(")") + 2 :].split()[0] == "Z"
+def _group_members(pgid: int) -> list[int]:
+    """그룹 ID가 pgid인 살아 있는(좀비가 아닌) 프로세스."""
+    members: list[int] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat") as f:
+                stat = f.read()
+        except OSError:
+            continue
+        fields = stat[stat.rindex(")") + 2 :].split()
+        if fields[0] != "Z" and int(fields[2]) == pgid:
+            members.append(int(entry))
+    return members

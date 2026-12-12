@@ -264,6 +264,8 @@ class TaskRunner:
         self.heartbeat_failures = 0
         # 소유권을 잃은 실행. 더 선점하지 않고 진행 중인 작업도 멈춘다 (AF-10 1회차 A1, B4)
         self._revoked: set[int] = set()
+        # 실행마다 선점에 진 작업. 같은 실행 안에서 다시 고르지 않는다 (AF-10 4회차 A, 바쁜 대기)
+        self._passed_over: dict[int, set[int]] = {}
         # 실행마다 지금 돌고 있는 작업 (작업 ID, 선점 여부를 담은 상자, asyncio 작업)
         self._active: dict[int, tuple[int, list[bool], asyncio.Task[TaskStatus]]] = {}
         """heartbeat 기록 실패 횟수. 실패해도 루프는 계속 돈다 (K30)."""
@@ -351,7 +353,8 @@ class TaskRunner:
             while (
                 run_id not in self._revoked
                 and not self._halt_on_hold(run_id, project_id)
-                and (task_id := self._next_ready(project_id)) is not None
+                and (task_id := self._next_ready(project_id, self._passed_over.get(run_id)))
+                is not None
             ):
                 await self._run_watched(run_id, task_id)
         finally:
@@ -463,7 +466,7 @@ class TaskRunner:
                 return
             await asyncio.sleep(self._config.heartbeat_sec)
 
-    def _next_ready(self, project_id: int) -> int | None:
+    def _next_ready(self, project_id: int, exclude: set[int] | None = None) -> int | None:
         """승인된 기준선의 READY(와 소유자 없는 재시도 대기) 작업을 고른다. 대체된 기준선의
         작업은 실행하지 않는다."""
         with self._sf() as s:
@@ -475,6 +478,7 @@ class TaskRunner:
                     (Task.status == TaskStatus.READY.value)
                     # 죽은 실행이 남긴 재시도 대기도 이어서 처리한다 (AF-10 2회차 B)
                     | ((Task.status == TaskStatus.RETRY_WAIT.value) & Task.owner_run_id.is_(None)),
+                    Task.id.not_in(exclude or set()),
                 )
                 .order_by(Task.id)
             ).first()
@@ -522,6 +526,9 @@ class TaskRunner:
                 return status
             claimed, won = self._claim(run_id, task_id)
             if not won:
+                # 다른 실행이 맡은 작업이다. 그 실행이 끝낸다. 다시 고르면 같은 작업을 쉬지 않고
+                # 선점하려 들며 뒤의 작업을 굶긴다 (AF-10 4회차 A)
+                self._passed_over.setdefault(run_id, set()).add(task_id)
                 return claimed  # 다른 실행이 먼저 선점했거나 다른 세션이 상태를 바꿨다
             _FENCE.set((run_id, task_id))  # 이제부터 이 작업의 쓰기는 소유권을 확인한다
             if (active := self._active.get(run_id)) is not None and active[0] == task_id:
@@ -994,6 +1001,10 @@ class TaskRunner:
             # 물러난다 (AF-10 3회차 B)
             take_write_lock(s)
             task = s.get_one(Task, task_id)
+            if s.get_one(Run, run_id).status != "running":
+                # 회수된 실행이다. 재시도 대기에 아무것도 쓰지 않는다 (AF-10 4회차 A, B)
+                self._revoked.add(run_id)
+                return TaskStatus(task.status)
             if task.status != TaskStatus.RETRY_WAIT.value:
                 return TaskStatus(task.status)  # 그 사이 다른 세션이 바꿨다 (v2 리뷰 3회차)
             if task.owner_run_id not in (None, run_id) and _owner_alive(
@@ -1560,8 +1571,11 @@ class TaskRunner:
             ).first()
             if marker is not None and marker.state in ("integrated", "verified"):
                 # 이미 통합한 수정본이다 (intent는 재개 단계에서 걸러진다). 재검증으로 다시 온
-                # verified 마커는 검증이 끝날 때까지 integrated로 둔다
+                # verified 마커는 검증이 끝날 때까지 integrated로 둔다. 재개가 이 회차의 증거로
+                # 기록을 마치도록 Fake 여부와 선행 스냅샷을 이번 값으로 바꾼다 (4회차 A, ADR-0008)
                 marker.state = "integrated"
+                marker.run_id, marker.is_fake = run_id, is_fake
+                marker.dep_snapshot_json = json.dumps({str(k): v for k, v in dep_snapshot.items()})
                 return True
             if marker is not None:
                 # superseded는 선행이 바뀌기 전 기준에서 이미 통합한 수정본이다. 표시만 바꿔

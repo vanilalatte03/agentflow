@@ -1049,12 +1049,10 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            pass\n",
         "AF10R1 소유권 상실 뒤 진행 중 호출 유지",
     ),
-    (
-        RUNNER,
-        "                run_id not in self._revoked\n                and not self._halt_on_hold",
-        "                True\n                and not self._halt_on_hold",
-        "AF10R1 소유권 잃은 실행이 다음 작업 선점",
-    ),
+    # "AF10R1 소유권 잃은 실행이 다음 작업 선점"(run_project 반복의 _revoked 확인 제거)은 4회차
+    # 대응 뒤 겹친 방어선이 되어 뺐다. 회수된 실행이 다음 작업을 골라도 _claim이 자기 실행 상태를
+    # 보고 아무것도 쓰지 않고 지며, 진 작업은 다시 고르지 않아 반복이 끝난다. DB에서 구별되는
+    # 차이가 없다 (학습 19와 같은 처리, docs/evidence/m4/mutation-check-af10-r4.txt)
     (
         RUNNER,
         '.where(Run.id == run_id, Run.status == "running")',
@@ -1150,12 +1148,6 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "AF10R3 고아 프로세스 그룹을 끝내지 않음",
     ),
     (
-        "src/agentflow/procguard.py",
-        "    if start is None or process_start(pgid) != start:\n",
-        "    if start is None:\n",
-        "AF10R3 시작 시각 대조 없이 종료",
-    ),
-    (
         "src/agentflow/agents/claude_code.py",
         "        report_spawn(proc.pid)  #",
         "        pass  #",
@@ -1191,6 +1183,36 @@ MUTANTS: list[tuple[str, str, str, str]] = [
         "            s.execute(update(Task).values(updated_at=utcnow()))\n"
         "            task = s.get_one(Task, task_id)\n",
         "AF10R3 남의 재시도 대기에 updated_at 기록",
+    ),
+    (
+        "src/agentflow/procguard.py",
+        "    if leader is None and not _group_members(pgid):\n        return False\n",
+        "    if leader is None:\n        return False\n",
+        "AF10R4 대표가 사라진 그룹의 손자를 남김",
+    ),
+    (
+        "src/agentflow/procguard.py",
+        "    if leader is not None and leader != start:\n",
+        "    if False:\n",
+        "AF10R4 재사용된 PID의 그룹도 종료",
+    ),
+    (
+        RUNNER,
+        '            if s.get_one(Run, run_id).status != "running":\n',
+        "            if False:\n",
+        "AF10R4 회수된 실행이 재시도 대기를 바꿈",
+    ),
+    (
+        RUNNER,
+        "                self._passed_over.setdefault(run_id, set()).add(task_id)\n",
+        "",
+        "AF10R4 남이 쥔 작업을 계속 다시 고름",
+    ),
+    (
+        RUNNER,
+        "                marker.run_id, marker.is_fake = run_id, is_fake\n",
+        "",
+        "AF10R4 재사용 마커에 옛 Fake 여부 유지",
     ),
 ]
 
